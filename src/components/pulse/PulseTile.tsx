@@ -24,12 +24,26 @@ function formatPrice(price: number): string {
   });
 }
 
+// "3 hours ago" style label for when the last prices were recorded,
+// relative to the poll that fetched them.
+function recordedLabel(ts: number, now: number): string {
+  const minutes = Math.round((now - ts) / 60_000);
+  if (minutes < 1) return 'a moment ago';
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  return `on ${new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+}
+
 interface SparkPoint {
   ts: number;
   value: number;
 }
 
-function Sparkline({ points }: { points: SparkPoint[] }) {
+// collecting: a session is live, so a missing line means bars are still
+// arriving. When nothing is streaming, a missing line just means there is
+// no recent history, so render nothing rather than imply data is coming.
+function Sparkline({ points, collecting }: { points: SparkPoint[]; collecting: boolean }) {
   const [hover, setHover] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -38,6 +52,7 @@ function Sparkline({ points }: { points: SparkPoint[] }) {
   const pad = 3;
 
   if (points.length < 2) {
+    if (!collecting) return null;
     return (
       <div className="flex h-[34px] items-center text-xs opacity-40">collecting data…</div>
     );
@@ -103,8 +118,31 @@ function Sparkline({ points }: { points: SparkPoint[] }) {
   );
 }
 
+// Bars outlive their sessions (48h TTL), so the bar query can return
+// minutes from an earlier session hours or days back. A gap longer than
+// this ends a session: the sparkline and its change only cover the newest
+// unbroken run, so they never draw one line across hours with no data.
+const SESSION_GAP_MS = 10 * 60_000;
+
+function latestRun(chronological: PulseBar[], latestTs: number | null): PulseBar[] {
+  if (chronological.length === 0) return chronological;
+  // The newest bars belong to an older session than the latest quote:
+  // start over from the quote alone.
+  if (latestTs !== null && latestTs - chronological[chronological.length - 1].closeTs > SESSION_GAP_MS) {
+    return [];
+  }
+  let start = chronological.length - 1;
+  while (start > 0 && chronological[start].minuteTs - chronological[start - 1].minuteTs <= SESSION_GAP_MS) {
+    start -= 1;
+  }
+  return chronological.slice(start);
+}
+
 function symbolPoints(bars: PulseBar[], latestPrice: number | null, latestTs: number | null) {
-  const chronological = [...bars].sort((a, b) => a.minuteTs - b.minuteTs);
+  const chronological = latestRun(
+    [...bars].sort((a, b) => a.minuteTs - b.minuteTs),
+    latestTs,
+  );
   const points: SparkPoint[] = chronological.map((bar) => ({ ts: bar.closeTs, value: bar.close }));
   if (latestPrice !== null && latestTs !== null) {
     const last = points[points.length - 1];
@@ -223,6 +261,14 @@ export function PulseTile() {
       ? Math.max(0, Math.round((snapshotAt - session.startedAt) / 1000))
       : null;
 
+  // Quote items outlive their sessions (bars expire after 48h, the latest
+  // quote does not), so with nothing streaming the tile is showing the last
+  // session's prices. Say so, with when they were recorded, instead of
+  // letting them read as current.
+  const quotes = snapshot?.quotes ?? [];
+  const showingLastPrices = !live && quotes.length > 0;
+  const lastRecordedAt = quotes.length > 0 ? Math.max(...quotes.map((q) => q.updatedAt)) : null;
+
   return (
     <section className="rounded-xl border border-black/10 p-5 dark:border-white/15">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -274,14 +320,21 @@ export function PulseTile() {
         </p>
       )}
 
-      {snapshot && snapshot.quotes.length > 0 && (
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {snapshot.quotes.map((quote) => {
+      {showingLastPrices && lastRecordedAt !== null && snapshotAt !== null && (
+        <p className="mt-4 text-sm opacity-60">
+          Not streaming. Last prices recorded {recordedLabel(lastRecordedAt, snapshotAt)}.
+        </p>
+      )}
+
+      {snapshot && quotes.length > 0 && (
+        <div className={`${showingLastPrices ? 'mt-3' : 'mt-4'} grid grid-cols-1 gap-4 sm:grid-cols-3`}>
+          {quotes.map((quote) => {
             const bars = snapshot.bars[quote.symbol] ?? [];
             const points = symbolPoints(bars, quote.price, quote.exchangeTs);
-            const first = points[0]?.value ?? quote.price;
-            const deltaPct = ((quote.price - first) / first) * 100;
-            const deltaUp = deltaPct >= 0;
+            // A change needs two points; a lone price would always read +0.00%.
+            const first = points.length >= 2 ? points[0].value : null;
+            const deltaPct = first !== null ? ((quote.price - first) / first) * 100 : null;
+            const deltaUp = deltaPct !== null && deltaPct >= 0;
             return (
               <div
                 key={quote.symbol}
@@ -289,22 +342,26 @@ export function PulseTile() {
               >
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-sm font-medium">{quote.symbol}</p>
-                  <p
-                    className={`text-xs tabular-nums ${
-                      deltaUp
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-red-700 dark:text-red-400'
-                    }`}
-                  >
-                    {deltaUp ? '+' : ''}
-                    {deltaPct.toFixed(2)}%
-                  </p>
+                  {deltaPct !== null && (
+                    <p
+                      className={`text-xs tabular-nums ${
+                        deltaUp
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {deltaUp ? '+' : ''}
+                      {deltaPct.toFixed(2)}%
+                    </p>
+                  )}
                 </div>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
+                <p
+                  className={`mt-1 text-xl font-semibold tabular-nums ${showingLastPrices ? 'opacity-60' : ''}`}
+                >
                   {formatPrice(quote.price)}
                 </p>
-                <div className="mt-2">
-                  <Sparkline points={points} />
+                <div className="mt-2 empty:hidden">
+                  <Sparkline points={points} collecting={live} />
                 </div>
               </div>
             );
@@ -312,7 +369,7 @@ export function PulseTile() {
         </div>
       )}
 
-      {snapshot && snapshot.quotes.length === 0 && !live && (
+      {snapshot && quotes.length === 0 && !live && (
         <p className="mt-4 text-sm opacity-60">
           No market data yet - go live to start streaming.
         </p>
