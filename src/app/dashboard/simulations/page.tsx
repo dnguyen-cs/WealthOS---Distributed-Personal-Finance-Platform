@@ -6,6 +6,7 @@ import { prisma } from '@/lib/db/prisma';
 import { computeNetWorth } from '@/lib/networth';
 import type { YearlyStat } from '@/lib/wealthsim/types';
 import { SimulationsPanel, type RecentJob } from '@/components/wealthsim/SimulationsPanel';
+import { GuestBanner } from '@/components/ui/GuestBanner';
 import { SignOutButton } from '@/components/ui/SignOutButton';
 
 export default async function SimulationsPage() {
@@ -60,6 +61,8 @@ export default async function SimulationsPage() {
         </div>
         <SignOutButton />
       </header>
+
+      {session.user.isGuest && <GuestBanner expiresAt={session.user.guestExpiresAt} />}
 
       <SimulationsPanel
         defaultInitialValue={netWorth > 0 ? Math.round(netWorth) : 100_000}

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .tile { fill: #171717; }
+    .line { stroke: #ededed; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #ededed; }
+      .line { stroke: #171717; }
+    }
+  </style>
+  <rect class="tile" width="32" height="32" rx="7" />
+  <polyline class="line" points="6,22 12,16 17,19 26,9" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

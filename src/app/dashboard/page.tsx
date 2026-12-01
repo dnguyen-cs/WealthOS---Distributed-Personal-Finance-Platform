@@ -8,6 +8,7 @@ import { AccountList, type BankItem } from '@/components/portfolio/AccountList';
 import { PlaidLinkButton } from '@/components/portfolio/PlaidLinkButton';
 import { TransactionTable, type TransactionRow } from '@/components/portfolio/TransactionTable';
 import { PulseTile } from '@/components/pulse/PulseTile';
+import { GuestBanner } from '@/components/ui/GuestBanner';
 import { SignOutButton } from '@/components/ui/SignOutButton';
 
 export default async function DashboardPage() {
@@ -63,7 +64,9 @@ export default async function DashboardPage() {
       <header className="flex items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-          <p className="text-sm opacity-60">{session.user.email}</p>
+          <p className="text-sm opacity-60">
+            {session.user.isGuest ? 'Guest demo account' : session.user.email}
+          </p>
         </div>
         <div className="flex items-center gap-4">
           <Link
@@ -75,6 +78,8 @@ export default async function DashboardPage() {
           <SignOutButton />
         </div>
       </header>
+
+      {session.user.isGuest && <GuestBanner expiresAt={session.user.guestExpiresAt} />}
 
       <PulseTile />
 

@@ -13,6 +13,12 @@ model User {
   passwordHash   String
   name           String?
   createdAt      DateTime        @default(now())
+  // Guest demo accounts ("Try the live demo"): random, never-shown
+  // password and a Plaid Sandbox item linked at creation. The session ends
+  // at expiresAt (jwt callback) and the daily purge
+  // (/api/cron/purge-guests) deletes the user and everything it owns.
+  isGuest        Boolean         @default(false)
+  expiresAt      DateTime?
   plaidItems     PlaidItem[]
   simulationJobs SimulationJob[]
 }
