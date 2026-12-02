@@ -319,6 +319,7 @@ async function record(): Promise<void> {
 
     await page.goto(`${BASE}/`);
     await page.getByText('Measured, not claimed').waitFor();
+    mark('landing'); // the screencast starts on the empty page before this
     await page.mouse.move(1000, 300); // empty space right of the hero copy
     await sleep(2_500);
     await page.evaluate(() => window.scrollTo({ top: 540, behavior: 'smooth' }));
@@ -431,6 +432,10 @@ function encode(): void {
 
   // Keep the click and ~1.6s of "Setting up your demo…", then jump to the
   // populated dashboard: the ~13s wait is real but makes a poor loop.
+  // Start on the painted landing page: a blank first frame would be the
+  // still that GitHub shows viewers who turned off animated images, and a
+  // dark flash on every loop.
+  const start = markers.landing ?? 0;
   const cutFrom = markers.demoClick + 1.6;
   const cutTo = markers.dashboard - 0.4;
   const end = markers.end;
@@ -443,7 +448,7 @@ function encode(): void {
   ffmpeg([
     '-i', raw,
     '-filter_complex',
-    `[0:v]trim=0:${cutFrom},setpts=PTS-STARTPTS[a];` +
+    `[0:v]trim=${start}:${cutFrom},setpts=PTS-STARTPTS[a];` +
       `[0:v]trim=${cutTo}:${end},setpts=PTS-STARTPTS[b];` +
       `[a][b]concat=n=2:v=1,crop=${OUTPUT.width}:${OUTPUT.height}:(iw-${OUTPUT.width})/2:0[v]`,
     '-map', '[v]', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', trimmed,
@@ -461,7 +466,7 @@ function encode(): void {
   // session (default 5). It is the one frame every visitor sees, so look at
   // it after each take: the stats line changes every second.
   const shift = cutTo - cutFrom;
-  const posterAt = Math.max(0, markers.live + Number(process.env.POSTER_OFFSET ?? 5) - shift);
+  const posterAt = Math.max(0, markers.live + Number(process.env.POSTER_OFFSET ?? 5) - shift - start);
   ffmpeg(['-ss', posterAt.toFixed(2), '-i', trimmed, '-frames:v', '1', '-q:v', '4', path.join('public', 'demo-poster.jpg')]);
 
   // README GIF: one shared palette, only changed regions re-encoded per

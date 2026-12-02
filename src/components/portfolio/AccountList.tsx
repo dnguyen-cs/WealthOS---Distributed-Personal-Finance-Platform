@@ -36,9 +36,13 @@ export function AccountList({ items }: { items: BankItem[] }) {
                 className="flex items-baseline justify-between gap-3 rounded-lg border border-black/10 px-4 py-3 dark:border-white/10"
               >
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">
-                    {account.name}
-                    {account.mask && <span className="opacity-50"> ••{account.mask}</span>}
+                  {/* Only the name truncates: the mask is what tells two
+                      similar long names apart, so it always stays visible. */}
+                  <p className="flex min-w-0 text-sm font-medium">
+                    <span className="truncate">{account.name}</span>
+                    {account.mask && (
+                      <span className="shrink-0 whitespace-pre opacity-50"> ••{account.mask}</span>
+                    )}
                   </p>
                   <p className="text-xs opacity-60">
                     {formatPlaidLabel(account.subtype ?? account.type)}
