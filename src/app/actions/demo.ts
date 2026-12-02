@@ -11,6 +11,7 @@ import {
   seedSandboxBank,
 } from '@/lib/demo/guest';
 import { clientIpFromHeaders } from '@/lib/request-ip';
+import { describeError } from '@/lib/log';
 
 // A Server Action rather than an API route on purpose: Next.js rejects
 // Server Action calls whose Origin does not match the host, so another site
@@ -31,7 +32,7 @@ export async function startGuestDemo(): Promise<DemoState> {
   try {
     credentials = await createGuestUser();
   } catch (error) {
-    console.error('guest demo: user creation failed', error);
+    console.error(`guest demo: user creation failed: ${describeError(error)}`);
     await refundGuestDemo();
     return { error: 'The demo could not be started. Please try again.' };
   }
@@ -45,7 +46,7 @@ export async function startGuestDemo(): Promise<DemoState> {
       `guest demo: ${seeded.accounts} accounts, ${seeded.transactions} transactions seeded`,
     );
   } catch (error) {
-    console.error('guest demo: sandbox seeding failed', error);
+    console.error(`guest demo: sandbox seeding failed: ${describeError(error)}`);
   }
 
   try {
@@ -55,7 +56,7 @@ export async function startGuestDemo(): Promise<DemoState> {
       redirect: false,
     });
   } catch (error) {
-    console.error('guest demo: sign-in failed', error);
+    console.error(`guest demo: sign-in failed: ${describeError(error)}`);
     return { error: 'The demo account was created but sign-in failed. Please try again.' };
   }
 

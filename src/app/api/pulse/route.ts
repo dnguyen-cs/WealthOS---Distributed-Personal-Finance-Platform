@@ -4,6 +4,7 @@ import { auth } from '@/lib/auth';
 import { touchViewer } from '@/lib/pulse/lease';
 import { readPulseSnapshot } from '@/lib/pulse/read';
 import { ensureLocalPulseTable } from '@/lib/pulse/table';
+import { describeError } from '@/lib/log';
 
 // The dashboard tile's poll endpoint. Polling doubles as the viewer
 // keepalive: the ingest session watches this heartbeat and exits when
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
     if (snapshot.session && keepalive) await touchViewer(session.user.id);
     return NextResponse.json(snapshot);
   } catch (error) {
-    console.error('pulse snapshot failed', error);
+    console.error(`pulse snapshot failed: ${describeError(error)}`);
     return NextResponse.json({ error: 'Pulse data unavailable' }, { status: 502 });
   }
 }

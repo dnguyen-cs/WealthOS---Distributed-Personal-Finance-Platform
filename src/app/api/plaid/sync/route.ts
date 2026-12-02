@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/db/prisma';
 import { SyncLockedError, syncPlaidItem } from '@/lib/plaid/sync';
+import { describeError } from '@/lib/log';
 
 const bodySchema = z.object({
   // sync one item, or every item of the current user when omitted
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
       if (error instanceof SyncLockedError) {
         results.push({ itemId: item.id, status: 'locked' as const });
       } else {
-        console.error(`plaid sync failed for item ${item.id}`, error);
+        console.error(`plaid sync failed for item ${item.id}: ${describeError(error)}`);
         results.push({ itemId: item.id, status: 'error' as const });
       }
     }

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db/prisma';
 import { fixedWindowLimit } from '@/lib/rate-limit';
 import { clientIp } from '@/lib/request-ip';
+import { describeError } from '@/lib/log';
 
 const bodySchema = z.object({
   email: z.email(),
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
       );
     }
   } catch (error) {
-    console.error('register rate limiter unavailable', error);
+    console.error(`register rate limiter unavailable: ${describeError(error)}`);
     return NextResponse.json(
       { error: 'Service temporarily unavailable; try again shortly.' },
       { status: 503 },

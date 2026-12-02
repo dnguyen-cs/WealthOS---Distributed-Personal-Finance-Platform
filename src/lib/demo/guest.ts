@@ -9,6 +9,7 @@ import { plaidClient } from '@/lib/plaid/client';
 import { linkPlaidItem } from '@/lib/plaid/link';
 import { SyncLockedError, syncPlaidItem } from '@/lib/plaid/sync';
 import { consumeDailyBudget, fixedWindowLimit, refundDailyBudget } from '@/lib/rate-limit';
+import { describeError } from '@/lib/log';
 
 // "Try the live demo": a reviewer gets a populated dashboard without
 // registering or clicking through Plaid Link. Each demo is a throwaway
@@ -73,7 +74,7 @@ export async function checkGuestDemoGuards(ip: string): Promise<GuardResult> {
     }
     return { allowed: true };
   } catch (error) {
-    console.error('guest demo guards unavailable', error);
+    console.error(`guest demo guards unavailable: ${describeError(error)}`);
     return { allowed: false, message: 'The demo is temporarily unavailable; try again shortly.' };
   }
 }
@@ -81,7 +82,7 @@ export async function checkGuestDemoGuards(ip: string): Promise<GuardResult> {
 /** Gives back today's budget unit when a demo could not be created after all. */
 export async function refundGuestDemo(): Promise<void> {
   await refundDailyBudget(DAILY_BUDGET_PREFIX, 1).catch((error) =>
-    console.error('guest demo budget refund failed', error),
+    console.error(`guest demo budget refund failed: ${describeError(error)}`),
   );
 }
 
@@ -182,7 +183,7 @@ export async function purgeExpiredGuests(now = new Date(), batchSize = 50): Prom
       } catch (error) {
         const code = plaidErrorCode(error);
         if (code && ITEM_ALREADY_GONE.has(code)) continue;
-        console.error(`guest purge: Plaid item ${item.id} not removed (${code ?? 'unknown'})`, error);
+        console.error(`guest purge: Plaid item ${item.id} not removed (${code ?? 'unknown'}): ${describeError(error)}`);
         itemsGone = false;
       }
     }

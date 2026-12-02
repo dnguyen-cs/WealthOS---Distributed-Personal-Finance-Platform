@@ -1,5 +1,7 @@
 import { Configuration, PlaidApi, PlaidEnvironments } from 'plaid';
 
+import { withSanitizedErrors } from '@/lib/plaid/errors';
+
 const configuration = new Configuration({
   basePath: PlaidEnvironments[process.env.PLAID_ENV ?? 'sandbox'],
   baseOptions: {
@@ -10,4 +12,7 @@ const configuration = new Configuration({
   },
 });
 
-export const plaidClient = new PlaidApi(configuration);
+// Errors from every call are rebuilt without their request, which holds
+// the client secret and access tokens (src/lib/plaid/errors.ts). Import
+// this client, never PlaidApi directly (enforced in eslint.config.mjs).
+export const plaidClient = withSanitizedErrors(new PlaidApi(configuration));

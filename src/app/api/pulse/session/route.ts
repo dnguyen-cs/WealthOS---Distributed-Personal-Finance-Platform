@@ -13,6 +13,7 @@ import {
 } from '@/lib/pulse/lease';
 import { ensureLocalPulseTable } from '@/lib/pulse/table';
 import { fixedWindowLimit } from '@/lib/rate-limit';
+import { describeError } from '@/lib/log';
 
 // "Go live": start (or join) an ingest session. On AWS this async-invokes
 // the pulse-ingest Lambda, which then wins or loses the DynamoDB lease -
@@ -40,7 +41,7 @@ export async function POST() {
       );
     }
   } catch (error) {
-    console.error('pulse session rate limiter unavailable', error);
+    console.error(`pulse session rate limiter unavailable: ${describeError(error)}`);
     return NextResponse.json(
       { error: 'Service temporarily unavailable; try again shortly' },
       { status: 503 },
@@ -67,7 +68,7 @@ export async function POST() {
       managed: Boolean(ingestFunction),
     });
   } catch (error) {
-    console.error('pulse session start failed', error);
+    console.error(`pulse session start failed: ${describeError(error)}`);
     return NextResponse.json({ error: 'Failed to start session' }, { status: 502 });
   }
 }
@@ -95,7 +96,7 @@ export async function DELETE() {
     await requestStop(current.sessionId);
     return NextResponse.json({ stopping: true, otherViewers: 0 });
   } catch (error) {
-    console.error('pulse session stop failed', error);
+    console.error(`pulse session stop failed: ${describeError(error)}`);
     return NextResponse.json({ error: 'Failed to stop session' }, { status: 502 });
   }
 }

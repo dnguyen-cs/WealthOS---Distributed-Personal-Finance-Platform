@@ -3,18 +3,20 @@
 import { useEffect } from 'react';
 import Link from 'next/link';
 
+import { describeError } from '@/lib/log';
+
 // Error boundary for /dashboard and its nested routes. The likely cause on
 // the hosted site is a database connect that outlasted the 30s timeout
 // while Aurora resumed from 0 ACU, which a retry usually clears.
 export default function DashboardError({ error, retry }: { error: unknown; retry: () => void }) {
-  useEffect(() => {
-    console.error(error);
-  }, [error]);
-
   const digest =
     error instanceof Error && 'digest' in error && typeof error.digest === 'string'
       ? error.digest
       : null;
+
+  useEffect(() => {
+    console.error(`dashboard error${digest ? ` (digest ${digest})` : ''}: ${describeError(error)}`);
+  }, [error, digest]);
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 p-6 sm:p-10">

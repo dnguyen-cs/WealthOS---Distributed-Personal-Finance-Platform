@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { auth } from '@/lib/auth';
 import { getJobStatus } from '@/lib/wealthsim/jobs';
+import { describeError } from '@/lib/log';
 
 export async function GET(
   _request: Request,
@@ -20,7 +21,7 @@ export async function GET(
     }
     return NextResponse.json(payload);
   } catch (error) {
-    console.error(`wealthsim status failed for job ${jobId}`, error);
+    console.error(`wealthsim status failed for job ${jobId}: ${describeError(error)}`);
     return NextResponse.json({ error: 'Failed to read job status' }, { status: 502 });
   }
 }

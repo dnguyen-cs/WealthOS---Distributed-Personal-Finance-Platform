@@ -4,6 +4,7 @@ import { auth } from '@/lib/auth';
 import { checkRunGuards, refundRunBudget } from '@/lib/wealthsim/guards';
 import { createSimulationJob } from '@/lib/wealthsim/jobs';
 import { simulationRequestSchema } from '@/lib/wealthsim/types';
+import { describeError } from '@/lib/log';
 
 export async function POST(request: Request) {
   const session = await auth();
@@ -25,7 +26,7 @@ export async function POST(request: Request) {
   try {
     verdict = await checkRunGuards(session.user.id, parsed.data.pathCount);
   } catch (error) {
-    console.error('wealthsim run guards unavailable', error);
+    console.error(`wealthsim run guards unavailable: ${describeError(error)}`);
     return NextResponse.json(
       { error: 'Service temporarily unavailable; try again shortly' },
       { status: 503 },
@@ -50,7 +51,7 @@ export async function POST(request: Request) {
       { status: 202 },
     );
   } catch (error) {
-    console.error('wealthsim run failed to enqueue', error);
+    console.error(`wealthsim run failed to enqueue: ${describeError(error)}`);
     await refundRunBudget(parsed.data.pathCount).catch(() => {
       // refund is best-effort; losing it costs budget, never correctness
     });
