@@ -72,7 +72,8 @@ services:
     env_file: .env
     environment:
       # override localhost from .env with in-network service hosts
-      DATABASE_URL: postgresql://wealthos:wealthos@db:5432/wealthos
+      # the app's least-privileged role (create once: pnpm db:app-role)
+      DATABASE_URL: postgresql://wealthos_app:wealthos_app@db:5432/wealthos
       SQS_ENDPOINT: http://queue:9324
       WEALTHSIM_QUEUE_URL: http://queue:9324/000000000000/wealthsim-jobs
       WEALTHSIM_QUEUE_URL_GO: http://queue:9324/000000000000/wealthsim-jobs-go

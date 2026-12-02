@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "bench": "tsx scripts/bench-local.ts",
     "worker": "tsx src/workers/wealthsim/main.ts",
+    "db:app-role": "tsx scripts/db-app-role.ts",
     "build:lambdas": "node scripts/build-lambdas.mjs"
   },
   "dependencies": {

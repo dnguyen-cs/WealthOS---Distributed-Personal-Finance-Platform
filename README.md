@@ -437,7 +437,7 @@ docker/                App and worker images, ElasticMQ config
 
 ## Getting started
 
-Prerequisites: Node.js 22, pnpm 10, Docker, and a free [Plaid dashboard](https://dashboard.plaid.com) account for Sandbox keys.
+Prerequisites: Node.js 22, pnpm 12, Docker, and a free [Plaid dashboard](https://dashboard.plaid.com) account for Sandbox keys.
 Go 1.26 is only needed to work on the Go engine outside Docker.
 
 ```bash
@@ -448,11 +448,13 @@ cp .env.example .env
 pnpm install
 docker compose up -d db queue objectstore stream table   # Postgres, SQS, S3, Kinesis, and DynamoDB emulators
 docker compose up -d worker worker-go                    # both compute engines (scale with --scale worker=4)
-pnpm prisma migrate dev                                  # create the database tables
+pnpm prisma migrate dev                                  # create the database tables (as the owner role)
+pnpm db:app-role                                         # the role the app connects as (local password: wealthos_app)
 pnpm dev                                                 # http://localhost:3000
 ```
 
 Postgres is published on host port 5434 rather than 5432 to avoid clashing with a natively installed Postgres.
+The app connects as `wealthos_app`, which can read and write rows but cannot change the schema; migrations connect as the owner through `MIGRATION_DATABASE_URL`, and `pnpm db:app-role` ends by proving both.
 `docker compose up` can also build and run the app itself, but on Docker for Windows file changes do not reach the bind mount, so `pnpm dev` on the host is the primary dev loop.
 Locally, PortfolioPulse runs by hand with `scripts/pulse-ingest-local.ts` and `scripts/pulse-consumer-local.ts`, which can use a synthetic source instead of the live Coinbase feed.
 
