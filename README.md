@@ -15,7 +15,10 @@ The AWS side is provisioned with Terraform, and every design claim is backed by 
 
 **Live demo: [wealthos.danieln.cloud](https://wealthos.danieln.cloud)**
 
-Register, connect a fake bank with the Plaid Sandbox credentials `user_good` / `pass_good`, then race the two simulation engines or press "Go live" on the market tile.
+[![Recorded on the live site: starting the guest demo, PortfolioPulse going live and stopping, then the Node.js and Go engines racing a 1M-path simulation](.github/assets/demo.gif)](https://wealthos.danieln.cloud)
+
+Click "Try the live demo" for a temporary guest account with a sandbox bank already linked, then race the two simulation engines or press "Go live" on the market tile.
+To connect a bank yourself, register and sign in to Plaid Sandbox with `user_good` / `pass_good`.
 The first request after a quiet period takes about 14 seconds while the database resumes from zero capacity.
 
 ## Contents

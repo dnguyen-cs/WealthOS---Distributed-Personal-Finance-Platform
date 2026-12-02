@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { pluralize } from '@/lib/format';
 import type { PulseSnapshot } from '@/lib/pulse/read';
 import type { PulseBar } from '@/lib/pulse/types';
 
@@ -379,7 +380,8 @@ export function PulseTile() {
         <p className="mt-3 text-xs opacity-60 tabular-nums">
           pipeline p50 {Math.round(snapshot.stats.pipelineP50Ms)} ms · p99{' '}
           {Math.round(snapshot.stats.pipelineP99Ms)} ms · {Math.round(snapshot.stats.eventsPerSec)}{' '}
-          trades/s from Coinbase · last batch {snapshot.stats.sampleCount} trades
+          {pluralize(Math.round(snapshot.stats.eventsPerSec), 'trade')}/s from Coinbase · last batch{' '}
+          {snapshot.stats.sampleCount} {pluralize(snapshot.stats.sampleCount, 'trade')}
         </p>
       )}
     </section>

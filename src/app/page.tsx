@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 
+import { DemoVideo } from '@/components/ui/DemoVideo';
 import { TryDemoButton } from '@/components/ui/TryDemoButton';
 import { auth } from '@/lib/auth';
 import { FLOWS, HIGHLIGHTS, MODULES, REPO_URL, SITE_TAGLINE } from '@/lib/site-stats';
@@ -48,6 +49,14 @@ export default async function Home() {
       </header>
 
       <main className="flex flex-col gap-16">
+        <figure className="flex flex-col gap-3">
+          <DemoVideo />
+          <figcaption className="text-sm opacity-70">
+            Recorded on this site: the guest demo, PortfolioPulse going live and stopping, and the
+            Node.js and Go engines racing the same seed.
+          </figcaption>
+        </figure>
+
         <section aria-labelledby="highlights-heading" className="flex flex-col gap-5">
           <h2 id="highlights-heading" className="text-xl font-semibold tracking-tight">
             Measured, not claimed

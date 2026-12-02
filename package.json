@@ -48,6 +48,7 @@
     "esbuild": "^0.28.1",
     "eslint": "^9",
     "eslint-config-next": "16.4.5",
+    "playwright-core": "1.65.1",
     "prisma": "^7.10.1",
     "tailwindcss": "^4.3.4",
     "tsx": "^4.23.0",

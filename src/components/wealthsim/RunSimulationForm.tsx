@@ -57,7 +57,9 @@ export function RunSimulationForm({ defaultInitialValue, disabled, onSubmit, onR
   }
 
   return (
-    <form onSubmit={handleSubmit} className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+    // items-end keeps each row's inputs level when a label wraps to two
+    // lines at phone width ("Expected return (%/yr)").
+    <form onSubmit={handleSubmit} className="grid grid-cols-2 items-end gap-4 sm:grid-cols-3">
       <label className="flex flex-col gap-1 text-sm">
         Starting value ($)
         <input

@@ -1,4 +1,4 @@
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatDate, formatPlaidLabel } from '@/lib/format';
 
 export interface TransactionRow {
   id: string;
@@ -11,11 +11,6 @@ export interface TransactionRow {
   amount: number;
   isoCurrencyCode: string;
   accountName: string;
-}
-
-function formatCategory(category: string | null): string {
-  if (!category) return '—';
-  return category.replaceAll('_', ' ').toLowerCase();
 }
 
 export function TransactionTable({ transactions }: { transactions: TransactionRow[] }) {
@@ -45,8 +40,8 @@ export function TransactionTable({ transactions }: { transactions: TransactionRo
                   {t.pending && <span className="ml-2 text-xs opacity-50">pending</span>}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 opacity-70">{t.accountName}</td>
-                <td className="whitespace-nowrap px-4 py-3 capitalize opacity-70">
-                  {formatCategory(t.category)}
+                <td className="whitespace-nowrap px-4 py-3 opacity-70">
+                  {formatPlaidLabel(t.category)}
                 </td>
                 <td
                   className={`whitespace-nowrap px-4 py-3 text-right tabular-nums ${

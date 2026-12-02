@@ -54,3 +54,6 @@ next-env.d.ts
 /dist/
 # pnpm local store fallback
 /.pnpm-store/
+
+# demo-capture.ts output (audit screenshots, raw recordings)
+/demo-capture/

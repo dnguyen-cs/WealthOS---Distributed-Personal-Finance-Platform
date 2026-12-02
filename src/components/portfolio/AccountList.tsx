@@ -1,5 +1,5 @@
 import { SyncButton } from '@/components/portfolio/SyncButton';
-import { formatCurrency } from '@/lib/format';
+import { formatCurrency, formatPlaidLabel } from '@/lib/format';
 
 export interface AccountItem {
   id: string;
@@ -26,7 +26,10 @@ export function AccountList({ items }: { items: BankItem[] }) {
             <h3 className="font-medium">{item.institutionName ?? 'Bank'}</h3>
             <SyncButton itemId={item.id} />
           </div>
-          <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+          {/* grid-cols-1 (minmax(0, 1fr)), not an implicit column: an
+              implicit track grows to the longest truncated account name
+              and pushed the cards past a phone's screen edge. */}
+          <ul className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {item.accounts.map((account) => (
               <li
                 key={account.id}
@@ -37,8 +40,8 @@ export function AccountList({ items }: { items: BankItem[] }) {
                     {account.name}
                     {account.mask && <span className="opacity-50"> ••{account.mask}</span>}
                   </p>
-                  <p className="text-xs capitalize opacity-60">
-                    {account.subtype ?? account.type}
+                  <p className="text-xs opacity-60">
+                    {formatPlaidLabel(account.subtype ?? account.type)}
                   </p>
                 </div>
                 <p className="shrink-0 text-sm font-medium tabular-nums">
