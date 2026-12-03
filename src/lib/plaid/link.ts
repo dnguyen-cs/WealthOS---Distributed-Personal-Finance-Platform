@@ -1,7 +1,7 @@
-import { encrypt } from '@/lib/crypto';
 import { prisma } from '@/lib/db/prisma';
-import { plaidClient } from '@/lib/plaid/client';
 import { upsertAccounts } from '@/lib/plaid/accounts';
+import { plaidClient } from '@/lib/plaid/client';
+import { tokenVault } from '@/lib/plaid/token-vault';
 
 export class PlaidItemOwnedElsewhereError extends Error {
   constructor() {
@@ -16,7 +16,9 @@ export interface LinkedItem {
 
 /**
  * Exchanges a Plaid Link public token, stores the item with its access
- * token encrypted at rest, and records its accounts in one transaction.
+ * token sealed by envelope encryption bound to this item and user
+ * (src/lib/plaid/token-vault.ts), and records its accounts in one
+ * transaction.
  * Shared by the Link flow (/api/plaid/exchange) and the guest demo, which
  * mints its public token from Plaid Sandbox instead of the Link widget.
  */
@@ -33,20 +35,15 @@ export async function linkPlaidItem(
   if (existing && existing.userId !== userId) throw new PlaidItemOwnedElsewhereError();
 
   const accountsResponse = await plaidClient.accountsGet({ access_token: accessToken });
+  // Sealed before the transaction: KMS is a network call, and a failure
+  // here stores nothing.
+  const sealed = await tokenVault().seal(accessToken, { plaidItemId, userId });
 
   const item = await prisma.$transaction(async (tx) => {
     const upserted = await tx.plaidItem.upsert({
       where: { plaidItemId },
-      create: {
-        userId,
-        plaidItemId,
-        encryptedAccessToken: encrypt(accessToken),
-        institutionName,
-      },
-      update: {
-        encryptedAccessToken: encrypt(accessToken),
-        institutionName,
-      },
+      create: { userId, plaidItemId, ...sealed, institutionName },
+      update: { ...sealed, institutionName },
     });
     await upsertAccounts(tx, upserted.id, accountsResponse.data.accounts);
     return upserted;

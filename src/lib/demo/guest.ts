@@ -3,11 +3,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Products } from 'plaid';
 
-import { decrypt } from '@/lib/crypto';
 import { prisma } from '@/lib/db/prisma';
 import { plaidClient } from '@/lib/plaid/client';
 import { linkPlaidItem } from '@/lib/plaid/link';
 import { SyncLockedError, syncPlaidItem } from '@/lib/plaid/sync';
+import { tokenVault } from '@/lib/plaid/token-vault';
 import { consumeDailyBudget, fixedWindowLimit, refundDailyBudget } from '@/lib/rate-limit';
 import { describeError } from '@/lib/log';
 
@@ -169,7 +169,18 @@ function plaidErrorCode(error: unknown): string | undefined {
 export async function purgeExpiredGuests(now = new Date(), batchSize = 50): Promise<PurgeResult> {
   const expired = await prisma.user.findMany({
     where: { isGuest: true, expiresAt: { lt: now } },
-    select: { id: true, plaidItems: { select: { id: true, encryptedAccessToken: true } } },
+    select: {
+      id: true,
+      plaidItems: {
+        select: {
+          id: true,
+          plaidItemId: true,
+          encryptedAccessToken: true,
+          encryptedDataKey: true,
+          tokenKeyVersion: true,
+        },
+      },
+    },
     take: batchSize,
   });
 
@@ -179,7 +190,8 @@ export async function purgeExpiredGuests(now = new Date(), batchSize = 50): Prom
     let itemsGone = true;
     for (const item of guest.plaidItems) {
       try {
-        await plaidClient.itemRemove({ access_token: decrypt(item.encryptedAccessToken) });
+        const accessToken = await tokenVault().open({ ...item, userId: guest.id });
+        await plaidClient.itemRemove({ access_token: accessToken });
       } catch (error) {
         const code = plaidErrorCode(error);
         if (code && ITEM_ALREADY_GONE.has(code)) continue;

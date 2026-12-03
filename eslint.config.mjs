@@ -53,6 +53,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Bundled Lambda artifacts from `pnpm build:lambdas` (gitignored).
     "dist/**",
+    // Local agent tooling, including git worktrees with their own builds.
+    ".claude/**",
   ]),
 ]);
 

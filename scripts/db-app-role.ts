@@ -18,6 +18,7 @@ import 'dotenv/config';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 
 import { createPrismaClient } from '@/lib/db/connect';
+import { describeError } from '@/lib/log';
 
 const APP_ROLE = 'wealthos_app';
 const LOCAL_DEV_PASSWORD = 'wealthos_app';
@@ -46,9 +47,21 @@ function quoteLiteral(value: string): string {
 }
 
 function adminUrl(): URL {
-  const raw = process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL;
+  const fromMigration = process.env.MIGRATION_DATABASE_URL;
+  // An app password with no owner URL means "for a real database" with the
+  // target missing (an empty Read-Host answer deletes the variable). The
+  // fallback below would then quietly configure the local database instead.
+  if (!fromMigration && process.env.APP_DB_PASSWORD) {
+    throw new Error('APP_DB_PASSWORD is set but MIGRATION_DATABASE_URL is not; set the owner URL of the database to configure.');
+  }
+  const raw = fromMigration || process.env.DATABASE_URL;
   if (!raw) throw new Error('Set MIGRATION_DATABASE_URL to the owner role URL (the one migrations use).');
-  return new URL(raw);
+  const url = new URL(raw);
+  // Say where this is about to connect (never the password), so a missing
+  // MIGRATION_DATABASE_URL that falls back to the local .env is obvious.
+  const source = fromMigration ? 'MIGRATION_DATABASE_URL' : 'DATABASE_URL (MIGRATION_DATABASE_URL is not set)';
+  console.log(`owner connection: ${decodeURIComponent(url.username)}@${url.host}${url.pathname} from ${source}`);
+  return url;
 }
 
 function appPassword(admin: URL): string {
@@ -210,6 +223,8 @@ async function verify(admin: URL, password: string) {
 }
 
 main().catch((error) => {
-  console.error(`failed: ${(error as Error).message.split('\n')[0]}`);
+  // describeError: name, code, and the first non-empty line, so a refused
+  // connection (an AggregateError with an empty message) still says why.
+  console.error(`failed: ${describeError(error)}`);
   process.exit(1);
 });

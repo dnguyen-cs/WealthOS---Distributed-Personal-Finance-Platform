@@ -54,6 +54,32 @@ data "aws_iam_policy_document" "wealthos_app" {
     resources = [aws_dynamodb_table.app_state.arn]
   }
 
+  # Plaid access tokens (kms.tf): data keys only for this purpose, and only
+  # with an item and a user named in the encryption context - which is what
+  # binds each ciphertext to its row and names the item in CloudTrail.
+  statement {
+    actions   = ["kms:GenerateDataKey", "kms:Decrypt"]
+    resources = [aws_kms_key.plaid_tokens.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:purpose"
+      values   = ["plaid-access-token"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "kms:EncryptionContext:plaidItemId"
+      values   = ["false"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "kms:EncryptionContext:userId"
+      values   = ["false"]
+    }
+  }
+
   statement {
     actions   = ["s3:GetObject"]
     resources = ["${aws_s3_bucket.wealthsim_results.arn}/jobs/*"]

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { Transaction as PlaidTransaction } from 'plaid';
 import { acquireLock, releaseLock } from '@/lib/app-state';
-import { decrypt } from '@/lib/crypto';
 import { prisma } from '@/lib/db/prisma';
 import { plaidClient } from '@/lib/plaid/client';
+import { accessTokenFor } from '@/lib/plaid/tokens';
 import { upsertAccounts } from '@/lib/plaid/accounts';
 
 // Lock semantics live in lib/app-state.ts: a DynamoDB conditional-write
@@ -53,7 +53,7 @@ export async function syncPlaidItem(plaidItemDbId: string): Promise<SyncResult> 
 
   try {
     const item = await prisma.plaidItem.findUniqueOrThrow({ where: { id: plaidItemDbId } });
-    const accessToken = decrypt(item.encryptedAccessToken);
+    const accessToken = await accessTokenFor(item);
 
     // refresh accounts and balances; also captures accounts added since linking
     const accountsResponse = await plaidClient.accountsGet({ access_token: accessToken });

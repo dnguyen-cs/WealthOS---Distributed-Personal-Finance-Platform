@@ -29,6 +29,13 @@ model PlaidItem {
   user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   plaidItemId          String    @unique
   encryptedAccessToken String
+  // Envelope encryption (tokenKeyVersion 2, src/lib/plaid/token-vault.ts):
+  // the item's own data key, wrapped by AWS KMS ("kms:...") or, in local
+  // development only, by PLAID_TOKEN_ENC_KEY ("local:..."). Null for v1.
+  encryptedDataKey     String?
+  // 1 = legacy AES-GCM under one env key, not bound to the row (read only,
+  // upgraded on first use); 2 = envelope encryption bound to item and user.
+  tokenKeyVersion      Int       @default(1)
   institutionName      String?
   syncCursor           String?
   createdAt            DateTime  @default(now())
