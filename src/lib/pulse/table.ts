@@ -19,9 +19,12 @@ import { dynamo } from '@/lib/dynamo';
 //   SESSION            STOP             stop request {sessionId, stop} (+TTL)
 //   SHARD#<shardId>    CHECKPOINT       consumer's last applied sequence number
 //   STATS              LATEST           rolling pipeline stats (+TTL)
+//   WS                 CONN#<connId>    open WebSocket (PulseConnection, +TTL)
 //
 // BAR sort keys are ISO timestamps so a Query with begins_with(sk, 'BAR#')
-// returns bars in time order.
+// returns bars in time order. The WS partition is its own leading key so
+// IAM can scope the socket Lambdas and the broadcasters to it alone
+// (dynamodb:LeadingKeys = WS); one Query lists every open connection.
 
 // The document client is shared app-wide (lib/dynamo.ts); this module
 // keeps the pulse table's name, key layout, and local provisioning.
@@ -36,6 +39,10 @@ export interface PulseKey {
   sk: string;
 }
 
+/** Partition of open WebSocket connections; Query it with begins_with on CONNECTION_SK_PREFIX. */
+export const WS_PARTITION = 'WS';
+export const CONNECTION_SK_PREFIX = 'CONN#';
+
 export const keys = {
   latest: (symbol: string): PulseKey => ({ pk: `SYM#${symbol}`, sk: 'LATEST' }),
   bar: (symbol: string, minuteTs: number): PulseKey => ({
@@ -48,6 +55,10 @@ export const keys = {
   stop: (): PulseKey => ({ pk: 'SESSION', sk: 'STOP' }),
   checkpoint: (shardId: string): PulseKey => ({ pk: `SHARD#${shardId}`, sk: 'CHECKPOINT' }),
   stats: (): PulseKey => ({ pk: 'STATS', sk: 'LATEST' }),
+  connection: (connectionId: string): PulseKey => ({
+    pk: WS_PARTITION,
+    sk: `${CONNECTION_SK_PREFIX}${connectionId}`,
+  }),
 };
 
 // On real AWS the table is provisioned by Terraform and callers have no

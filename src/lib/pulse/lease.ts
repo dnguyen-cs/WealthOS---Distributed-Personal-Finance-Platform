@@ -74,7 +74,8 @@ export async function renewSessionLease(
   }
 }
 
-export async function releaseSessionLease(sessionId: string): Promise<void> {
+/** True if this session still held the lease and released it; false if a successor owns it. */
+export async function releaseSessionLease(sessionId: string): Promise<boolean> {
   try {
     await dynamo.send(
       new DeleteCommand({
@@ -84,10 +85,12 @@ export async function releaseSessionLease(sessionId: string): Promise<void> {
         ExpressionAttributeValues: { ':sessionId': sessionId },
       }),
     );
+    return true;
   } catch (error) {
     // Losing the release race means a successor owns the lease; that is
     // the desired end state, not an error.
     if (!(error instanceof ConditionalCheckFailedException)) throw error;
+    return false;
   }
 }
 

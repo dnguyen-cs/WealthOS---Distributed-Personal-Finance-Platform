@@ -2,10 +2,12 @@ import { z } from 'zod';
 
 // PortfolioPulse shared contracts: the normalized market event on the
 // stream, the OHLCV bar and quote the consumer materializes, the session
-// state machine, and the pipeline stats the dashboard reads. Producers
-// (ingest), the consumer, the API routes, and the UI all import from here
-// so the wire format has one source of truth (same discipline as
-// wealthsim/types.ts).
+// state machine, the pipeline stats the dashboard reads, and the
+// WebSocket protocol that pushes them to the browser. Producers (ingest),
+// the consumer, the API routes, the socket Lambdas, and the UI all import
+// from here so the wire format has one source of truth (same discipline as
+// wealthsim/types.ts). The UI imports types only, so zod stays out of the
+// client bundle; the producers' tests validate what goes on the wire.
 
 // The demo symbol set. Coinbase product ids double as display symbols;
 // a future stock source maps its tickers into the same namespace.
@@ -100,3 +102,106 @@ export const pulseStatsSchema = z.object({
 });
 
 export type PulseStats = z.infer<typeof pulseStatsSchema>;
+
+// --- Live push over the API Gateway WebSocket ------------------------------
+//
+// Server messages carry absolute committed state, never deltas: a tick's
+// bars are the full bars the consumer just wrote, so the client keeps
+// whichever copy is newer (higher `count` for a bar - the single writer per
+// shard only ever grows it - later `exchangeTs` for a quote, later
+// `windowEndTs` for stats). That join is idempotent and order-insensitive,
+// which makes duplicated, reordered, or missed ticks harmless and lets the
+// snapshot from GET /api/pulse merge through the same rule. Applying
+// mergeBars to a tick instead would double-count volume on any duplicate.
+
+/** Cap on per-trade stamps in one tick; past it they are sampled evenly. */
+export const MAX_TICK_TRADES = 200;
+
+// One trade's ingest stamp (AWS clock), so the client can measure
+// ingest-to-screen latency per trade, the same basis as pipeline p50.
+export const pulseTradeStampSchema = z.object({
+  symbol: z.string().min(1).max(20),
+  ingestTs: z.number().int().nonnegative(),
+});
+
+export type PulseTradeStamp = z.infer<typeof pulseTradeStampSchema>;
+
+// Pushed by the consumer after each committed batch.
+export const pulseTickSchema = z.object({
+  type: z.literal('tick'),
+  /** freshest quote per symbol in the batch, exactly as written */
+  quotes: z.array(pulseQuoteSchema).min(1),
+  /** full committed state of every bar the batch touched */
+  bars: z.array(pulseBarSchema).min(1),
+  /** the stats item the batch wrote */
+  stats: pulseStatsSchema,
+  trades: z.array(pulseTradeStampSchema).min(1).max(MAX_TICK_TRADES),
+  /** consumer clock right after the commit resolved */
+  committedAt: z.number().int().nonnegative(),
+  /** consumer clock right before the first PostToConnection */
+  sentAt: z.number().int().nonnegative(),
+});
+
+export type PulseTick = z.infer<typeof pulseTickSchema>;
+
+// Pushed by the ingest (the only writer of SESSION/STATE) on every
+// transition: starting, live, stopping, and null once the session ended.
+export const pulseSessionMessageSchema = z.object({
+  type: z.literal('session'),
+  session: sessionStateSchema.nullable(),
+  sentAt: z.number().int().nonnegative(),
+});
+
+export type PulseSessionMessage = z.infer<typeof pulseSessionMessageSchema>;
+
+// Reply to a ping; serverTime (AWS clock, stamped before any other work)
+// lets the client estimate its clock offset from the round trip.
+export const pulsePongSchema = z.object({
+  type: z.literal('pong'),
+  id: z.number().int().nonnegative(),
+  serverTime: z.number().int().nonnegative(),
+});
+
+export type PulsePong = z.infer<typeof pulsePongSchema>;
+
+// Reply to a message the socket does not understand.
+export const pulseErrorMessageSchema = z.object({
+  type: z.literal('error'),
+  error: z.string().min(1).max(200),
+});
+
+export type PulseErrorMessage = z.infer<typeof pulseErrorMessageSchema>;
+
+/** A pushed message before the sender stamps `sentAt` (one stamp per broadcast). */
+export type Unsent<T> = T extends unknown ? Omit<T, 'sentAt'> : never;
+
+export const pulseServerMessageSchema = z.discriminatedUnion('type', [
+  pulseTickSchema,
+  pulseSessionMessageSchema,
+  pulsePongSchema,
+  pulseErrorMessageSchema,
+]);
+
+export type PulseServerMessage = z.infer<typeof pulseServerMessageSchema>;
+
+// Client to server. API Gateway routes on `action` (route selection
+// expression $request.body.action); a ping is also the viewer keepalive.
+export const pulsePingSchema = z.object({
+  action: z.literal('ping'),
+  id: z.number().int().nonnegative(),
+});
+
+export type PulsePing = z.infer<typeof pulsePingSchema>;
+
+// One open socket, stored as WS / CONN#<connectionId> with a TTL backstop
+// for a $disconnect that never arrives (API Gateway documents it as best
+// effort).
+export const pulseConnectionSchema = z.object({
+  connectionId: z.string().min(1),
+  userId: z.string().min(1),
+  connectedAt: z.number().int().nonnegative(),
+  /** epoch seconds (DynamoDB TTL attribute) */
+  expiresAt: z.number().int().nonnegative(),
+});
+
+export type PulseConnection = z.infer<typeof pulseConnectionSchema>;

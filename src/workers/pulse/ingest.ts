@@ -6,6 +6,11 @@
 // stream and the consumer's event source mapping are provisioned lazily
 // here (and torn down by the janitor) because both bill by the hour
 // whether or not events flow.
+//
+// As the only writer of SESSION/STATE, the ingest also pushes each
+// transition to open WebSockets: starting, live, stopping, and null once
+// it has released the lease. A session that lost its lease to a takeover
+// announces nothing at the end, because the successor owns the state now.
 import { randomUUID } from 'node:crypto';
 
 import { PutRecordsCommand } from '@aws-sdk/client-kinesis';
@@ -13,11 +18,13 @@ import { PutRecordsCommand } from '@aws-sdk/client-kinesis';
 import {
   acquireSessionLease,
   HEARTBEAT_MS,
+  LEASE_TTL_MS,
   releaseSessionLease,
   renewSessionLease,
   stopRequestedFor,
   viewersActive,
 } from '@/lib/pulse/lease';
+import { broadcastSession } from '@/lib/pulse/push';
 import {
   ensureConsumerMapping,
   ensureStreamActive,
@@ -54,6 +61,14 @@ export class RecordBatcher {
     if (buffer) buffer.push(event);
     else this.buffers.set(event.symbol, [event]);
     this.buffered += 1;
+  }
+
+  /** Drops everything buffered (the lease is gone); returns how many events. */
+  discard(): number {
+    const dropped = this.buffered;
+    this.buffers = new Map();
+    this.buffered = 0;
+    return dropped;
   }
 
   /** Pack per-symbol (a record's partition key must match its events). */
@@ -128,9 +143,25 @@ export async function runIngestSession(): Promise<IngestOutcome> {
   const startedAt = Date.now();
   let lastEventAt = Date.now();
   let flushTimer: ReturnType<typeof setInterval> | null = null;
+  // Cleared the moment a renewal fails: from then on the successor is the
+  // producer, so this session must not even flush what it has buffered.
+  let ownsLease = true;
 
   try {
+    await broadcastSession({
+      status: 'starting',
+      sessionId,
+      leaseUntil: Date.now() + LEASE_TTL_MS,
+    });
     await ensureStreamActive(envInt('PULSE_SHARDS', 1));
+    // A cold start (stream, then fan-out consumer, then mapping) can take
+    // most of the lease's 90 s with no heartbeat running yet; renew between
+    // the two slow steps so a long startup cannot let the lease lapse.
+    if (!(await renewSessionLease(sessionId, 'starting'))) {
+      ownsLease = false;
+      console.log('lease lost during startup, exiting');
+      return 'ran';
+    }
     await ensureConsumerMapping();
     // A cold start can take over a minute; Stop pressed meanwhile ends the
     // session here instead of after it connects and briefly goes live.
@@ -143,8 +174,20 @@ export async function runIngestSession(): Promise<IngestOutcome> {
       lastEventAt = Date.now();
       batcher.add(event);
     });
-    await renewSessionLease(sessionId, 'live', startedAt);
+    // Going live is a renewal like any other: if a takeover won the lease
+    // during startup, this session must not stream alongside the successor.
+    if (!(await renewSessionLease(sessionId, 'live', startedAt))) {
+      ownsLease = false;
+      console.log('lease lost during startup, exiting');
+      return 'ran';
+    }
     console.log(`[pulse-ingest ${sessionId.slice(0, 8)}] live via ${source.name}`);
+    await broadcastSession({
+      status: 'live',
+      sessionId,
+      leaseUntil: Date.now() + LEASE_TTL_MS,
+      startedAt,
+    });
 
     let flushing = Promise.resolve();
     flushTimer = setInterval(() => {
@@ -158,6 +201,13 @@ export async function runIngestSession(): Promise<IngestOutcome> {
       await new Promise((resolve) => setTimeout(resolve, stopCheckMs));
       if (await stopRequestedFor(sessionId)) {
         console.log('stop requested by the last viewer, exiting');
+        await broadcastSession({
+          status: 'live',
+          sessionId,
+          leaseUntil: Date.now() + LEASE_TTL_MS,
+          startedAt,
+          stopRequested: true,
+        });
         break;
       }
       if (Date.now() < nextHeartbeatAt) continue;
@@ -175,6 +225,7 @@ export async function runIngestSession(): Promise<IngestOutcome> {
         break;
       }
       if (!(await renewSessionLease(sessionId, 'live'))) {
+        ownsLease = false;
         console.log('lease lost to takeover, exiting');
         return 'ran';
       }
@@ -183,8 +234,15 @@ export async function runIngestSession(): Promise<IngestOutcome> {
   } finally {
     if (flushTimer) clearInterval(flushTimer);
     await source.stop();
-    await batcher.flush().catch((error) => console.error('final flush failed:', error));
-    await releaseSessionLease(sessionId);
+    if (ownsLease) {
+      await batcher.flush().catch((error) => console.error('final flush failed:', error));
+    } else {
+      const dropped = batcher.discard();
+      if (dropped > 0) console.log(`dropped ${dropped} buffered events (lease lost)`);
+    }
+    // Only the owner announces the end; a session that lost a takeover
+    // stays quiet so viewers keep the successor's state.
+    if (await releaseSessionLease(sessionId)) await broadcastSession(null);
     console.log(
       `[pulse-ingest ${sessionId.slice(0, 8)}] done: ${batcher.sent} records ` +
         `in ${batcher.putCalls} PutRecords calls over ${((Date.now() - startedAt) / 1000).toFixed(0)}s`,

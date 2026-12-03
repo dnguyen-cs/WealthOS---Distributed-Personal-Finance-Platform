@@ -7,6 +7,8 @@
 //   pulse-ingest.zip    esbuild bundle of src/workers/pulse/ingest.ts
 //   pulse-consumer.zip  esbuild bundle of src/workers/pulse/consumer.ts
 //   pulse-janitor.zip   esbuild bundle of src/workers/pulse/janitor.ts
+//   pulse-ws.zip        esbuild bundle of src/workers/pulse/ws.ts (WebSocket routes)
+//   pulse-ws-authorizer.zip  esbuild bundle of src/workers/pulse/ws-authorizer.ts
 //
 // Both target x86_64 to match the Fargate fleets bit for bit - the demo
 // lane inherits the parity and chaos results measured there instead of
@@ -55,6 +57,8 @@ await bundle(['src', 'workers', 'wealthsim', 'lambda.ts'], 'node');
 await bundle(['src', 'workers', 'pulse', 'ingest.ts'], 'pulse-ingest');
 await bundle(['src', 'workers', 'pulse', 'consumer.ts'], 'pulse-consumer');
 await bundle(['src', 'workers', 'pulse', 'janitor.ts'], 'pulse-janitor');
+await bundle(['src', 'workers', 'pulse', 'ws.ts'], 'pulse-ws');
+await bundle(['src', 'workers', 'pulse', 'ws-authorizer.ts'], 'pulse-ws-authorizer');
 
 // --- Go binary -------------------------------------------------------------
 execFileSync('go', ['build', '-tags', 'lambda.norpc', '-ldflags', '-s -w', '-o',

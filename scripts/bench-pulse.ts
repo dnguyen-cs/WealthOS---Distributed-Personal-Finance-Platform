@@ -15,11 +15,23 @@
 //                    ceiling at 1/10/100 events packed per record
 //   MODE=drain       builds a backlog with the mapping disabled, re-enables,
 //                    measures catch-up from the stats item
+//   MODE=conservation  exactly-once check: sends a known number of events
+//                    at a steady rate (CONS_RATE records/s, default 20, for
+//                    CONS_SECONDS, default 300, CONS_EVENTS_PER_RECORD
+//                    events each, default 1), then compares the trade count
+//                    and volume summed over the resulting bars with what
+//                    Kinesis accepted. A deficit means applied trades were
+//                    lost after the checkpoint filter (a lost update in the
+//                    consumer's read-merge-write); a surplus means producer
+//                    duplicates (the documented PutRecords retry hole).
 //   MODE=cleanup     waits for the consumer to go quiet, deletes bench
 //                    items, and invokes the janitor back to $0 idle
 //
 // Run in that order: latency first, so its samples never sit behind a
 // throughput-mode backlog. Results append to bench-results/pulse.jsonl.
+// A run that creates the stream also creates the consumer's mapping, which
+// later live sessions reuse, so set PULSE_DLQ_ARN (the pulse-dlq ARN) or
+// that mapping has no failure destination.
 // Latency caveat: synthetic events stamp ingestTs with THIS host's clock,
 // so pipeline latencies include the host-vs-AWS clock offset (bounded
 // with w32tm against time.aws.com and noted alongside the results).
@@ -373,6 +385,204 @@ async function drainMode() {
   }
 }
 
+function envNumber(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+function minuteOf(ts: number): number {
+  return Math.floor(ts / 60_000) * 60_000;
+}
+
+interface BarTotals {
+  count: number;
+  volume: number;
+  /** trade count per bar minute */
+  byMinute: Map<number, number>;
+}
+
+/** Trade count and volume over BENCH bars from `fromMinuteTs` on, read
+ *  strongly consistent so the totals reflect every committed batch. */
+async function benchBarTotals(fromMinuteTs: number): Promise<BarTotals> {
+  const totals: BarTotals = { count: 0, volume: 0, byMinute: new Map() };
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const page = await dynamo.send(
+      new QueryCommand({
+        TableName: pulseTable(),
+        // ISO-minute sort keys order lexically; 'BAR#9' sorts after every year 2xxx.
+        KeyConditionExpression: 'pk = :pk AND sk BETWEEN :from AND :to',
+        ExpressionAttributeValues: {
+          ':pk': `SYM#${BENCH_SYMBOL}`,
+          ':from': keys.bar(BENCH_SYMBOL, fromMinuteTs).sk,
+          ':to': 'BAR#9',
+        },
+        ConsistentRead: true,
+        ExclusiveStartKey: startKey,
+      }),
+    );
+    for (const item of page.Items ?? []) {
+      const count = item.count as number;
+      totals.count += count;
+      totals.volume += item.volume as number;
+      totals.byMinute.set(item.minuteTs as number, count);
+    }
+    startKey = page.LastEvaluatedKey;
+  } while (startKey);
+  return totals;
+}
+
+/** Waits until the BENCH totals stop changing, i.e. every in-flight batch
+ *  for the bench symbol has been committed. Keyed on the bench symbol, not
+ *  the shared stats item, so a live viewer session cannot stall it. */
+async function stableBenchTotals(
+  fromMinuteTs: number,
+  stableMs = 15_000,
+  timeoutMs = 10 * 60_000,
+): Promise<BarTotals> {
+  const started = Date.now();
+  let last = await benchBarTotals(fromMinuteTs);
+  let lastChange = Date.now();
+  for (;;) {
+    await sleep(2_000);
+    const next = await benchBarTotals(fromMinuteTs);
+    if (next.count !== last.count) {
+      last = next;
+      lastChange = Date.now();
+    } else if (Date.now() - lastChange >= stableMs) {
+      return next;
+    }
+    if (Date.now() - started > timeoutMs) throw new Error('bench totals did not stabilize');
+  }
+}
+
+async function conservationMode() {
+  const rate = envNumber('CONS_RATE', 20);
+  const seconds = envNumber('CONS_SECONDS', 300);
+  const eventsPerRecord = Math.round(envNumber('CONS_EVENTS_PER_RECORD', 1));
+
+  await ensureStreamActive();
+  await ensureConsumerMapping();
+  const mapping = await getMapping();
+  const fanOut = mapping.EventSourceArn?.includes('/consumer/') ?? false;
+  console.log(
+    `MODE=conservation: ${rate} records/s x ${eventsPerRecord} event(s) for ${seconds}s ` +
+      `through a ${fanOut ? 'fan-out' : 'standard'} mapping ` +
+      `(window ${mapping.MaximumBatchingWindowInSeconds ?? '?'}s)`,
+  );
+  console.log('settling consumer (ESM warmup / prior backlog)...');
+  await settleConsumer();
+
+  // Everything counted lands in bars from this minute on. Warm-up probes in
+  // this same minute are inside the baseline, which waits for them to commit.
+  const fromMinuteTs = minuteOf(Date.now());
+  const baseline = await stableBenchTotals(fromMinuteTs);
+  console.log(`baseline: ${baseline.count} trades in bars since ${new Date(fromMinuteTs).toISOString()}`);
+
+  let accepted = 0;
+  let acceptedVolume = 0;
+  let throttled = 0;
+  let errors = 0;
+  let calls = 0;
+  const acceptedByMinute = new Map<number, number>();
+
+  async function sendOne(): Promise<void> {
+    const events = Array.from({ length: eventsPerRecord }, makeEvent);
+    try {
+      const result = await kinesis.send(
+        new PutRecordsCommand({
+          StreamName: pulseStreamName(),
+          Records: [{ PartitionKey: BENCH_SYMBOL, Data: Buffer.from(JSON.stringify({ events })) }],
+        }),
+      );
+      calls += 1;
+      if (result.Records?.[0]?.ErrorCode) {
+        throttled += 1;
+        return;
+      }
+      accepted += events.length;
+      for (const event of events) {
+        acceptedVolume += event.size;
+        const minute = minuteOf(event.exchangeTs);
+        acceptedByMinute.set(minute, (acceptedByMinute.get(minute) ?? 0) + 1);
+      }
+    } catch (error) {
+      // Not counted as accepted; if it landed anyway it shows up as surplus.
+      errors += 1;
+      console.error('put failed:', error instanceof Error ? error.message : error);
+    }
+  }
+
+  // Fixed cadence with bounded in-flight puts, so host-to-AWS latency cannot
+  // throttle the send rate below the target.
+  const interval = 1000 / rate;
+  const started = Date.now();
+  const inflight = new Set<Promise<void>>();
+  let sent = 0;
+  let nextLog = started + 30_000;
+  while (Date.now() - started < seconds * 1000) {
+    const wait = started + sent * interval - Date.now();
+    if (wait > 0) await sleep(wait);
+    if (inflight.size >= 16) await Promise.race(inflight);
+    const put: Promise<void> = sendOne().finally(() => inflight.delete(put));
+    inflight.add(put);
+    sent += 1;
+    if (Date.now() >= nextLog) {
+      console.log(`  ${Math.round((Date.now() - started) / 1000)}s: ${accepted} events accepted`);
+      nextLog += 30_000;
+    }
+  }
+  await Promise.all(inflight);
+  const producerSeconds = (Date.now() - started) / 1000;
+  console.log(`producer done: ${accepted} events accepted in ${calls} calls; waiting for commits...`);
+
+  const final = await stableBenchTotals(fromMinuteTs, 20_000);
+  const counted = final.count - baseline.count;
+  const countedVolume = final.volume - baseline.volume;
+
+  // Per-minute view: where the accepted and counted trades disagree.
+  const minutes = [...new Set([...acceptedByMinute.keys(), ...final.byMinute.keys()])].sort(
+    (a, b) => a - b,
+  );
+  const mismatches = minutes
+    .map((minute) => {
+      const expected = acceptedByMinute.get(minute) ?? 0;
+      const got = (final.byMinute.get(minute) ?? 0) - (baseline.byMinute.get(minute) ?? 0);
+      return { minute: new Date(minute).toISOString(), expected, got, diff: got - expected };
+    })
+    .filter((row) => row.diff !== 0);
+
+  const entry = {
+    mode: 'conservation',
+    fanOut,
+    batchWindowSeconds: mapping.MaximumBatchingWindowInSeconds ?? null,
+    targetRecordsPerSec: rate,
+    eventsPerRecord,
+    seconds: Number(producerSeconds.toFixed(1)),
+    accepted,
+    counted,
+    deficit: Math.max(0, accepted - counted),
+    surplus: Math.max(0, counted - accepted),
+    volumeAccepted: Number(acceptedVolume.toFixed(6)),
+    volumeCounted: Number(countedVolume.toFixed(6)),
+    throttledRecords: throttled,
+    putErrors: errors,
+    mismatchedMinutes: mismatches,
+  };
+  record(entry);
+  console.log(
+    `accepted ${accepted}, counted ${counted}: ` +
+      (accepted === counted
+        ? 'conserved'
+        : `${entry.deficit ? `DEFICIT ${entry.deficit}` : `surplus ${entry.surplus}`}`) +
+      ` (volume ${entry.volumeAccepted} vs ${entry.volumeCounted}; ` +
+      `${throttled} throttled, ${errors} put errors)`,
+  );
+  for (const row of mismatches) {
+    console.log(`  ${row.minute}: expected ${row.expected}, got ${row.got} (${row.diff})`);
+  }
+}
+
 async function cleanupMode() {
   console.log('MODE=cleanup: quiesce, delete bench items, janitor teardown');
   await quiesceConsumer();
@@ -428,6 +638,7 @@ async function main() {
   if (MODE === 'throughput') await throughputMode();
   else if (MODE === 'latency') await latencyMode();
   else if (MODE === 'drain') await drainMode();
+  else if (MODE === 'conservation') await conservationMode();
   else if (MODE === 'cleanup') await cleanupMode();
   else throw new Error(`unknown MODE ${MODE}`);
   console.log(`done; results in ${RESULTS}`);

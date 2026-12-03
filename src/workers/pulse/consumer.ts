@@ -12,16 +12,37 @@
 //    indistinguishable from a real event - bounded, rare, and documented
 //    rather than hidden.)
 //
+// After the commit, the batch is pushed to open WebSockets (lib/pulse/push.ts):
+// strictly after, so nothing uncommitted is ever shown, and never able to
+// fail the batch, so exactly-once application is untouched. The push does
+// lengthen the invocation, and the next batch on the shard waits for it,
+// which is why it runs under a 1 s budget.
+//
 // Single-writer invariant: partition key = symbol and parallelization
 // factor 1 mean exactly one in-flight invocation per shard, and a symbol
-// never spans shards, so read-merge-write needs no locking.
+// never spans shards, so read-merge-write needs no locking. It does need
+// read-your-writes: both reads below are strongly consistent, because the
+// next batch on a shard can arrive within milliseconds of the previous
+// commit, and an eventually consistent read could still return the bar
+// from before it. Merging onto that stale bar and Putting the result would
+// silently drop the previous batch's volume, count, and high/low (the
+// checkpoint condition cannot catch it: the new batch's sequence numbers
+// are legitimately newer).
 import type { KinesisStreamEvent } from 'aws-lambda';
 
 import { BatchGetCommand, GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 
 import { foldEvents, mergeBars, percentile } from '@/lib/pulse/bars';
+import { openAudience } from '@/lib/pulse/push';
 import { dynamo, keys, pulseTable } from '@/lib/pulse/table';
-import { pulseBarSchema, pulseRecordSchema, type PulseBar, type PulseEvent } from '@/lib/pulse/types';
+import { buildTick } from '@/lib/pulse/tick';
+import {
+  pulseBarSchema,
+  pulseRecordSchema,
+  type PulseBar,
+  type PulseEvent,
+  type PulseStats,
+} from '@/lib/pulse/types';
 
 const BAR_TTL_SECONDS = 48 * 60 * 60;
 const STATS_TTL_SECONDS = 60 * 60;
@@ -42,7 +63,7 @@ export interface ConsumerRecord {
 
 async function readCheckpoint(shardId: string): Promise<bigint | null> {
   const result = await dynamo.send(
-    new GetCommand({ TableName: pulseTable(), Key: keys.checkpoint(shardId) }),
+    new GetCommand({ TableName: pulseTable(), Key: keys.checkpoint(shardId), ConsistentRead: true }),
   );
   const lastSeq = result.Item?.lastSeq;
   return typeof lastSeq === 'string' ? BigInt(lastSeq) : null;
@@ -54,7 +75,7 @@ async function readExistingBars(barKeys: Map<string, PulseBar>): Promise<Map<str
   if (requestKeys.length === 0) return existing;
   const result = await dynamo.send(
     new BatchGetCommand({
-      RequestItems: { [pulseTable()]: { Keys: requestKeys } },
+      RequestItems: { [pulseTable()]: { Keys: requestKeys, ConsistentRead: true } },
     }),
   );
   for (const item of result.Responses?.[pulseTable()] ?? []) {
@@ -96,6 +117,10 @@ export async function processShardBatch(shardId: string, records: ConsumerRecord
   }
   if (fresh.length === 0) return { applied: 0, skipped };
 
+  // Lists the open sockets now, so that read overlaps the bar reads and
+  // the commit instead of adding to the push latency.
+  const audience = openAudience();
+
   const now = Date.now();
   const events = fresh.flatMap((record) => record.events);
   const { bars, quotes } = foldEvents(events, now);
@@ -119,6 +144,14 @@ export async function processShardBatch(shardId: string, records: ConsumerRecord
 
   const maxSeq = fresh.reduce((max, record) => (record.seq > max ? record.seq : max), fresh[0].seq);
   const nowSeconds = Math.floor(now / 1000);
+  const stats: PulseStats = {
+    windowEndTs: now,
+    eventsPerSec: events.length / (spanMs / 1000),
+    pipelineP50Ms: percentile(latencies, 50),
+    pipelineP99Ms: percentile(latencies, 99),
+    sourceP50Ms: percentile(sourceLatencies, 50),
+    sampleCount: events.length,
+  };
 
   await dynamo.send(
     new TransactWriteCommand({
@@ -142,16 +175,7 @@ export async function processShardBatch(shardId: string, records: ConsumerRecord
         {
           Put: {
             TableName: pulseTable(),
-            Item: {
-              ...keys.stats(),
-              windowEndTs: now,
-              eventsPerSec: events.length / (spanMs / 1000),
-              pipelineP50Ms: percentile(latencies, 50),
-              pipelineP99Ms: percentile(latencies, 99),
-              sourceP50Ms: percentile(sourceLatencies, 50),
-              sampleCount: events.length,
-              expiresAt: nowSeconds + STATS_TTL_SECONDS,
-            },
+            Item: { ...keys.stats(), ...stats, expiresAt: nowSeconds + STATS_TTL_SECONDS },
           },
         },
         {
@@ -166,6 +190,17 @@ export async function processShardBatch(shardId: string, records: ConsumerRecord
           },
         },
       ],
+    }),
+  );
+  const committedAt = Date.now();
+
+  await audience.send(
+    buildTick({
+      quotes: [...quotes.values()],
+      bars: [...merged.values()],
+      stats,
+      events,
+      committedAt,
     }),
   );
 
