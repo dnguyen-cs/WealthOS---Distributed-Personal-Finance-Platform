@@ -23,6 +23,10 @@ function formatPrice(price: number): string {
   });
 }
 
+// Seconds into a live session before quotes older than its start count as
+// leftovers from the last session rather than first trades still in flight.
+const FIRST_TRADES_GRACE_SECONDS = 5;
+
 // "3 hours ago" style label for when the last prices were recorded,
 // relative to the poll that fetched them.
 function recordedLabel(ts: number, now: number): string {
@@ -272,12 +276,22 @@ export function PulseTile() {
       : null;
 
   // Quote items outlive their sessions (bars expire after 48h, the latest
-  // quote does not), so with nothing streaming the tile is showing the last
-  // session's prices. Say so, with when they were recorded, instead of
-  // letting them read as current.
+  // quote does not), so the tile can be showing the last session's prices:
+  // whenever nothing is streaming, and early in a session started cold,
+  // whose new fan-out mapping takes up to about 2 minutes to deliver its
+  // first trades. Say so, with when they were recorded, instead of letting
+  // them read as current. The grace period keeps a warm start, whose first
+  // trades land within a poll or two, from flashing the note.
   const quotes = snapshot?.quotes ?? [];
-  const showingLastPrices = !live && quotes.length > 0;
   const lastRecordedAt = quotes.length > 0 ? Math.max(...quotes.map((q) => q.updatedAt)) : null;
+  const awaitingFirstTrades =
+    live &&
+    session?.startedAt !== undefined &&
+    lastRecordedAt !== null &&
+    lastRecordedAt < session.startedAt &&
+    elapsedSeconds !== null &&
+    elapsedSeconds >= FIRST_TRADES_GRACE_SECONDS;
+  const showingLastPrices = quotes.length > 0 && (!live || awaitingFirstTrades);
   const stats = stream.stats;
   const showReadout = live && watching && !winding;
 
@@ -337,7 +351,10 @@ export function PulseTile() {
 
       {showingLastPrices && lastRecordedAt !== null && stream.receivedAt !== null && (
         <p className="mt-4 text-sm opacity-60">
-          Not streaming. Last prices recorded {recordedLabel(lastRecordedAt, stream.receivedAt)}.
+          {awaitingFirstTrades
+            ? 'Waiting for the first trades, up to about 2 minutes after a cold start.'
+            : 'Not streaming.'}{' '}
+          Last prices recorded {recordedLabel(lastRecordedAt, stream.receivedAt)}.
         </p>
       )}
 
