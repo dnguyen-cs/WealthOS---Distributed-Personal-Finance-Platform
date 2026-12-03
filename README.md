@@ -374,8 +374,8 @@ The ingest checks for a stop request every 2 seconds and pushes every session tr
 
 ### Measurements
 
-Measured on the live AWS plane; raw runs are in [`bench-results/pulse.jsonl`](bench-results/pulse.jsonl) and [`bench-results/pulse-live.jsonl`](bench-results/pulse-live.jsonl).
-The push measurements are pending until live push is enabled on the site; nothing below is extrapolated from the local stack.
+Measured on the live AWS plane; raw runs are in [`bench-results/pulse.jsonl`](bench-results/pulse.jsonl), [`bench-results/pulse-live.jsonl`](bench-results/pulse-live.jsonl), and [`bench-results/pulse-glass.jsonl`](bench-results/pulse-glass.jsonl).
+Nothing below is extrapolated from the local stack.
 
 | What | Result |
 |---|---|
@@ -387,11 +387,13 @@ The push measurements are pending until live push is enabled on the site; nothin
 | "Go live" to first data | 0.6 s warm; ~90 s cold, when the stream, consumer, and mapping are created |
 | Stop to ingest exit | 1.2 s |
 | Exactly-once check, 5 minutes of synthetic trades at the live batch cadence | 6,001 of 6,001 accepted trades counted in the bars, before and after the consumer's reads became strongly consistent |
-| Ingest to screen, pushed over the WebSocket vs the 1.5 s poll (paired, same trades) | Pending: runs on the live site after the push rollout ([`scripts/bench-pulse-glass.ts`](scripts/bench-pulse-glass.ts), [`bench-results/pulse-glass.jsonl`](bench-results/pulse-glass.jsonl)) |
+| Ingest to screen, pushed over the WebSocket vs the 1.5 s poll (17,515 trades over 5 minutes, paired) | push p50 228 ms, p90 318 ms, p99 390 ms; poll p50 1,011 ms, p90 1,654 ms, p99 1,856 ms |
 | Cost | ~$0.001 per million events; ~$0.16 per live hour; $0 once the janitor tears down |
 
 Latency is measured from ingest to DynamoDB write, the segment this system controls; the exchange-to-ingest leg includes Coinbase's own pipeline and clock skew, so it is reported separately.
 Ingest to screen extends the same per-trade basis to the viewer: it adds the push (or the poll) and the internet path, and it is measured against the ingest Lambda's clock through a ping-based offset estimate.
+In the paired run, ingest to commit took p50 204 ms, commit to send under 1 ms, and send to receipt p50 23 ms, so nearly all of the time on screen is the pipeline, not the push.
+The ping-based offset (-245 to -251 ms over the 5 minutes) agreed with `w32tm` against time.aws.com (-258 ms) to within about 13 ms, and the tile's own readout (p50 233 ms) matched the script's (228 ms) over the last minute.
 
 ## Core app: auth and bank sync
 
@@ -417,7 +419,7 @@ Ingest to screen extends the same per-trade basis to the viewer: it adds the pus
 | Simulation and streaming compute while idle | $0 (the idle stream bills ~$0.03/hour until the daily janitor deletes it) |
 | One 100M-path simulation (64 Go workers) | ~$0.035 all-in |
 | One live hour of PortfolioPulse | ~$0.16 |
-| Live push per viewer-hour | Pending measurement; ~10K messages at API Gateway's $1.00 per million suggests about $0.01, and $0 while nobody is connected |
+| Live push per viewer-hour | ~$0.017: ~16,600 messages (one per consumer batch) at API Gateway's $1.00 per million; $0 while nobody is connected |
 | Hosted deployment, measured monthly total | $8.86 (September 2026), $11.35 (October 2026) |
 
 The monthly floor is mostly Aurora, which pauses at 0 ACU but still wakes about every two hours for its own maintenance and bills each wake for the full five-minute auto-pause window, plus the public IPv4 address the database endpoint needs.

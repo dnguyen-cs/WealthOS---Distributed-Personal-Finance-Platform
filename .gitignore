@@ -57,3 +57,5 @@ next-env.d.ts
 
 # demo-capture.ts output (audit screenshots, raw recordings)
 /demo-capture/
+
+.vercel
