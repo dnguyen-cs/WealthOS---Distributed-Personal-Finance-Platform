@@ -29,18 +29,17 @@ import path from 'node:path';
 import {
   chromium,
   type Browser,
-  type BrowserContext,
   type BrowserContextOptions,
   type Locator,
   type Page,
 } from 'playwright-core';
 
+import { createGuest, waitForDemo, type StorageState } from './lib/guest';
+
 const BASE = (process.env.BASE ?? 'https://wealthos.danieln.cloud').replace(/\/$/, '');
 const OUT = path.resolve(process.env.OUT ?? 'demo-capture');
 const CHANNEL = process.env.BROWSER_CHANNEL ?? 'chrome';
 const MODE = process.env.MODE ?? 'audit';
-
-type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
 
 const VIEWPORTS: Record<string, BrowserContextOptions> = {
   desktop: { viewport: { width: 1280, height: 800 } },
@@ -54,30 +53,6 @@ const VIEWPORTS: Record<string, BrowserContextOptions> = {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-// One guest per run, created through the real landing-page button, then
-// reused across contexts through its cookies.
-async function createGuest(browser: Browser): Promise<StorageState> {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.goto(`${BASE}/`);
-  await page.getByRole('button', { name: 'Try the live demo' }).click();
-  await waitForDemo(page);
-  const state = await context.storageState();
-  await context.close();
-  return state;
-}
-
-// Resolves on the dashboard, or fails at once with the page's own message
-// (per-IP limit, daily budget) instead of a two-minute URL timeout.
-async function waitForDemo(page: Page): Promise<void> {
-  const refusal = page.locator('p[aria-live="polite"] .text-red-600');
-  const outcome = await Promise.race([
-    page.waitForURL('**/dashboard', { timeout: 120_000 }).then(() => null),
-    refusal.waitFor({ timeout: 120_000 }).then(() => refusal.textContent()),
-  ]);
-  if (outcome !== null) throw new Error(`demo refused: ${outcome}`);
 }
 
 interface PageIssues {
@@ -125,7 +100,7 @@ async function audit(): Promise<void> {
   const report: PageIssues[] = [];
 
   try {
-    const guest = await createGuest(browser);
+    const guest = await createGuest(browser, BASE);
     for (const theme of ['light', 'dark'] as const) {
       for (const [device, options] of Object.entries(VIEWPORTS)) {
         const shots: { name: string; url: string; signedIn: boolean; ready: string }[] = [
@@ -282,7 +257,7 @@ async function record(): Promise<void> {
   let recording: Page | undefined;
 
   try {
-    if (process.env.WARM_PULSE !== '0') await warmPulse(browser, await createGuest(browser));
+    if (process.env.WARM_PULSE !== '0') await warmPulse(browser, await createGuest(browser, BASE));
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 720 },

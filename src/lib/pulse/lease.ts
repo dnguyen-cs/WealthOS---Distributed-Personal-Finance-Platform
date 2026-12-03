@@ -153,18 +153,22 @@ export async function stopRequestedFor(sessionId: string): Promise<boolean> {
 }
 
 const VIEWER_WINDOW_MS = 2 * 60 * 1000;
-// A watching tile polls every 1.5s, so anyone silent for 30s has left;
-// that is the bar for "someone else is still watching" when a viewer
+// A watching tile touches presence at least every 20 s: a polling tile on
+// every 1.5 s poll, a pushed tile with each WebSocket ping (sent every
+// 20 s, from the message handler so background-tab timer throttling cannot
+// delay it). Anyone silent for 45 s, two missed pings plus slack, has
+// left; that is the bar for "someone else is still watching" when a viewer
 // presses Stop.
-const ACTIVE_VIEWER_MS = 30_000;
+const ACTIVE_VIEWER_MS = 45_000;
 const VIEWER_TTL_SECONDS = 60 * 60;
 
 // Viewer keepalive, two items per touch. VIEWERS is the single
 // any-viewer heartbeat the ingest checks (one cheap GetItem; the ingest
-// role cannot Query): it exits once nobody has polled inside the window,
-// which is what makes sessions cost nothing once the audience leaves.
-// VIEWER#<userId> is per-user presence, read only when someone presses
-// Stop, so one viewer leaving never cuts off another who is still watching.
+// role cannot Query): it exits once no poll, ping, or socket connect has
+// touched it inside the window, which is what makes sessions cost nothing
+// once the audience leaves. VIEWER#<userId> is per-user presence, read
+// only when someone presses Stop, so one viewer leaving never cuts off
+// another who is still watching.
 export async function touchViewer(userId: string): Promise<void> {
   const now = Date.now();
   const expiresAt = Math.floor(now / 1000) + VIEWER_TTL_SECONDS;

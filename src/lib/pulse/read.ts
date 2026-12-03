@@ -1,9 +1,9 @@
 import { BatchGetCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 
+import { BARS_PER_SYMBOL, PULSE_SYMBOLS } from '@/lib/pulse/constants';
 import { readSessionState } from '@/lib/pulse/lease';
 import { dynamo, keys, pulseTable } from '@/lib/pulse/table';
 import {
-  PULSE_SYMBOLS,
   pulseBarSchema,
   pulseQuoteSchema,
   pulseStatsSchema,
@@ -25,8 +25,6 @@ export interface PulseSnapshot {
   bars: Record<string, PulseBar[]>;
   stats: PulseStats | null;
 }
-
-const BARS_PER_SYMBOL = 30;
 
 export async function readPulseSnapshot(): Promise<PulseSnapshot> {
   const [session, quotesResult, statsResult, ...barResults] = await Promise.all([

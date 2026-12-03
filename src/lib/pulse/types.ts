@@ -9,9 +9,9 @@ import { z } from 'zod';
 // wealthsim/types.ts). The UI imports types only, so zod stays out of the
 // client bundle; the producers' tests validate what goes on the wire.
 
-// The demo symbol set. Coinbase product ids double as display symbols;
-// a future stock source maps its tickers into the same namespace.
-export const PULSE_SYMBOLS = ['BTC-USD', 'ETH-USD', 'SOL-USD'] as const;
+// The demo symbol set lives in the zod-free constants module so the tile
+// can import it; re-exported here for the server side.
+export { PULSE_SYMBOLS } from '@/lib/pulse/constants';
 
 export const pulseEventSchema = z.object({
   symbol: z.string().min(1).max(20),

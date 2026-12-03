@@ -1,20 +1,18 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
+import { usePulseStream } from '@/components/pulse/usePulseStream';
 import { pluralize } from '@/lib/format';
-import type { PulseSnapshot } from '@/lib/pulse/read';
 import type { PulseBar } from '@/lib/pulse/types';
 
 // PortfolioPulse dashboard tile: live crypto quotes with 1-minute
-// sparklines, session controls, and the pipeline latency readout.
-// Polling doubles as the viewer keepalive (the API touches the VIEWERS
-// item), so an open dashboard is what keeps a session alive. Stop opts
-// this tile out of the keepalive and ends the session if nobody else is
-// watching.
-
-const LIVE_POLL_MS = 1_500;
-const IDLE_POLL_MS = 8_000;
+// sparklines, session controls, and the latency readout. Data arrives
+// through usePulseStream: pushed over a WebSocket while this viewer
+// watches a live session (when live push is configured), polled
+// otherwise. Either way the tile's traffic is the viewer keepalive, so an
+// open dashboard is what keeps a session alive. Stop opts this tile out of
+// the keepalive and ends the session if nobody else is watching.
 
 function formatPrice(price: number): string {
   return price.toLocaleString('en-US', {
@@ -79,33 +77,51 @@ function Sparkline({ points, collecting }: { points: SparkPoint[]; collecting: b
 
   const hovered = hover !== null ? points[hover] : null;
 
+  // The drawing stretches to the card's width (onMove maps the pointer over
+  // the full width too); strokes keep their pixel width, and the hover dot
+  // is an HTML element so the stretch cannot squash it into an ellipse.
   return (
     <div className="relative text-[#1c5cab] dark:text-[#3987e5]">
       <svg
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
         className="h-[34px] w-full cursor-crosshair"
         onMouseMove={onMove}
         onMouseLeave={() => setHover(null)}
         role="img"
         aria-label="price sparkline"
       >
-        <path d={path} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+        <path
+          d={path}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
         {hover !== null && (
-          <>
-            <line
-              x1={x(hover)}
-              x2={x(hover)}
-              y1={0}
-              y2={height}
-              stroke="currentColor"
-              strokeWidth="1"
-              opacity="0.35"
-            />
-            <circle cx={x(hover)} cy={y(points[hover].value)} r="3" fill="currentColor" />
-          </>
+          <line
+            x1={x(hover)}
+            x2={x(hover)}
+            y1={0}
+            y2={height}
+            stroke="currentColor"
+            strokeWidth="1"
+            opacity="0.35"
+            vectorEffect="non-scaling-stroke"
+          />
         )}
       </svg>
+      {hover !== null && (
+        <span
+          className="pointer-events-none absolute h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current"
+          style={{
+            left: `${(x(hover) / width) * 100}%`,
+            top: `${(y(points[hover].value) / height) * 100}%`,
+          }}
+        />
+      )}
       {hovered && (
         <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded border border-black/10 bg-background px-1.5 py-0.5 text-[10px] tabular-nums shadow-sm dark:border-white/15">
           {formatPrice(hovered.value)} ·{' '}
@@ -152,58 +168,48 @@ function symbolPoints(bars: PulseBar[], latestPrice: number | null, latestTs: nu
   return points;
 }
 
+// One readout line, broken only between its parts, so a narrow screen
+// never splits a number from its unit.
+function Readout({ parts }: { parts: string[] }) {
+  return (
+    <p>
+      {parts.map((part, index) => (
+        <span key={index}>
+          {index > 0 && ' · '}
+          <span className="whitespace-nowrap">{part}</span>
+        </span>
+      ))}
+    </p>
+  );
+}
 
 export function PulseTile() {
-  const [snapshot, setSnapshot] = useState<PulseSnapshot | null>(null);
-  const [snapshotAt, setSnapshotAt] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
-  // Watching = this tile's polls carry the keepalive that holds the shared
-  // session open. An open dashboard joins a running session by default;
-  // Stop opts this tile out until the next Go live.
+  // Watching = this tile's polls or pings carry the keepalive that holds
+  // the shared session open. An open dashboard joins a running session by
+  // default; Stop opts this tile out until the next Go live.
   const [watching, setWatching] = useState(true);
   const [stoppingSessionId, setStoppingSessionId] = useState<string | null>(null);
+  const [stopInFlight, setStopInFlight] = useState(false);
   const [othersWatching, setOthersWatching] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  // A Go live or Stop problem shows until the next snapshot arrives.
+  const [actionError, setActionError] = useState<{ message: string; at: number } | null>(null);
   const startingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const stream = usePulseStream({ watching, starting, stoppingSessionId, stopInFlight });
+  const snapshot = stream.state;
   const session = snapshot?.session ?? null;
   const live = session?.status === 'live';
   const sessionStatus = session?.status ?? 'idle';
-  // Derived from the session itself, so it clears the moment the ingest
-  // exits and the lease disappears.
-  const winding =
-    session !== null &&
-    (session.stopRequested === true || stoppingSessionId === session.sessionId);
-  const fastPoll =
-    starting || winding || (watching && (live || sessionStatus === 'starting'));
+  const winding = stream.winding;
+  const error =
+    actionError && (stream.snapshotAt === null || actionError.at > stream.snapshotAt)
+      ? actionError.message
+      : stream.error;
 
-  const poll = useCallback(async () => {
-    try {
-      const response = await fetch(watching ? '/api/pulse' : '/api/pulse?keepalive=0');
-      if (!response.ok) throw new Error(`status ${response.status}`);
-      setSnapshot((await response.json()) as PulseSnapshot);
-      setSnapshotAt(Date.now());
-      setError(null);
-    } catch {
-      setError('Pulse data unavailable.');
-    }
-  }, [watching]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function tick() {
-      await poll();
-      if (!cancelled) {
-        timer = setTimeout(tick, fastPoll ? LIVE_POLL_MS : IDLE_POLL_MS);
-      }
-    }
-    tick();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [poll, fastPoll]);
+  function reportAction(message: string) {
+    setActionError({ message, at: Date.now() });
+  }
 
   useEffect(
     () => () => {
@@ -216,20 +222,18 @@ export function PulseTile() {
     setWatching(true);
     setStoppingSessionId(null);
     setStarting(true);
-    setError(null);
+    setActionError(null);
     try {
       const response = await fetch('/api/pulse/session', { method: 'POST' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? 'Failed to start session.');
       if (!data.managed) {
-        setError(
-          'Local mode: start the ingest with scripts/pulse-ingest-local.ts to go live.',
-        );
+        reportAction('Local mode: start the ingest with scripts/pulse-ingest-local.ts to go live.');
       }
     } catch (startError) {
-      setError(startError instanceof Error ? startError.message : 'Failed to start session.');
+      reportAction(startError instanceof Error ? startError.message : 'Failed to start session.');
     } finally {
-      // stay in "starting" polling cadence; the snapshot flips us to live
+      // stay in the "starting" cadence; the session flips us to live
       if (startingTimer.current) clearTimeout(startingTimer.current);
       startingTimer.current = setTimeout(() => setStarting(false), 15_000);
     }
@@ -239,10 +243,13 @@ export function PulseTile() {
     if (!session) return;
     // Opt out first: even if the request below fails, this tile no longer
     // holds the session open, so it still ends on its own within minutes.
+    // A pushed tile stops pinging at once and closes its socket once the
+    // request has answered.
     setWatching(false);
+    setStopInFlight(true);
     setStarting(false);
     if (startingTimer.current) clearTimeout(startingTimer.current);
-    setError(null);
+    setActionError(null);
     try {
       const response = await fetch('/api/pulse/session', { method: 'DELETE' });
       const data = await response.json();
@@ -251,15 +258,17 @@ export function PulseTile() {
       setOthersWatching(typeof data.otherViewers === 'number' ? data.otherViewers : 0);
     } catch {
       setOthersWatching(0);
-      setError("Couldn't stop the stream right away; it ends on its own within about 2 minutes.");
+      reportAction("Couldn't stop the stream right away; it ends on its own within about 2 minutes.");
+    } finally {
+      setStopInFlight(false);
     }
   }
 
-  // Elapsed is derived from the poll timestamp, not a render-time clock:
-  // it advances with each poll, which is exactly the tile's refresh rate.
+  // Elapsed is derived from when data last arrived, not a render-time
+  // clock: it advances with each tick or poll, the tile's refresh rate.
   const elapsedSeconds =
-    live && session?.startedAt && snapshotAt !== null
-      ? Math.max(0, Math.round((snapshotAt - session.startedAt) / 1000))
+    live && session?.startedAt && stream.receivedAt !== null
+      ? Math.max(0, Math.round((stream.receivedAt - session.startedAt) / 1000))
       : null;
 
   // Quote items outlive their sessions (bars expire after 48h, the latest
@@ -269,9 +278,14 @@ export function PulseTile() {
   const quotes = snapshot?.quotes ?? [];
   const showingLastPrices = !live && quotes.length > 0;
   const lastRecordedAt = quotes.length > 0 ? Math.max(...quotes.map((q) => q.updatedAt)) : null;
+  const stats = stream.stats;
+  const showReadout = live && watching && !winding;
 
   return (
-    <section className="rounded-xl border border-black/10 p-5 dark:border-white/15">
+    <section
+      className="rounded-xl border border-black/10 p-5 dark:border-white/15"
+      data-transport={stream.transport}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h2 className="text-lg font-medium">PortfolioPulse</h2>
@@ -321,9 +335,9 @@ export function PulseTile() {
         </p>
       )}
 
-      {showingLastPrices && lastRecordedAt !== null && snapshotAt !== null && (
+      {showingLastPrices && lastRecordedAt !== null && stream.receivedAt !== null && (
         <p className="mt-4 text-sm opacity-60">
-          Not streaming. Last prices recorded {recordedLabel(lastRecordedAt, snapshotAt)}.
+          Not streaming. Last prices recorded {recordedLabel(lastRecordedAt, stream.receivedAt)}.
         </p>
       )}
 
@@ -376,13 +390,29 @@ export function PulseTile() {
         </p>
       )}
 
-      {snapshot?.stats && live && watching && !winding && (
-        <p className="mt-3 text-xs opacity-60 tabular-nums">
-          pipeline p50 {Math.round(snapshot.stats.pipelineP50Ms)} ms · p99{' '}
-          {Math.round(snapshot.stats.pipelineP99Ms)} ms · {Math.round(snapshot.stats.eventsPerSec)}{' '}
-          {pluralize(Math.round(snapshot.stats.eventsPerSec), 'trade')}/s from Coinbase · last batch{' '}
-          {snapshot.stats.sampleCount} {pluralize(snapshot.stats.sampleCount, 'trade')}
-        </p>
+      {showReadout && (stats || stream.screen || stream.transport === 'fallback') && (
+        <div className="mt-3 space-y-1 text-xs tabular-nums opacity-60">
+          {stats && (
+            <Readout
+              parts={[
+                `pipeline p50 ${Math.round(stats.pipelineP50Ms)} ms`,
+                `p99 ${Math.round(stats.pipelineP99Ms)} ms`,
+                `${Math.round(stats.eventsPerSec)} ${pluralize(Math.round(stats.eventsPerSec), 'trade')}/s from Coinbase`,
+                `last batch ${stats.sampleCount} ${pluralize(stats.sampleCount, 'trade')}`,
+              ]}
+            />
+          )}
+          {stream.screen && (
+            <Readout
+              parts={[
+                `on your screen p50 ${stream.screen.p50} ms`,
+                `p99 ${stream.screen.p99} ms`,
+                'pushed over WebSocket',
+              ]}
+            />
+          )}
+          {stream.transport === 'fallback' && <p>live push unavailable; refreshing every 1.5 s</p>}
+        </div>
       )}
     </section>
   );

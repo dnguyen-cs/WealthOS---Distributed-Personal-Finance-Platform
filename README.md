@@ -54,7 +54,7 @@ The first request after a quiet period takes about 14 seconds while the database
 |---|---|---|
 | **Core app** | Sign up, link bank accounts, see balances, transactions, and net worth | Auth.js credentials, Plaid `transactions/sync`, encrypted access tokens, DynamoDB sync lease, Aurora Serverless v2 |
 | **WealthSim** | Project a portfolio 1 to 60 years out and see median and percentile bands per year; race the Node.js and Go engines on the same seed | Standard SQS fan-out to stateless workers on Lambda or Batch/Fargate, mergeable histograms in S3, aggregation on read |
-| **PortfolioPulse** | Watch live BTC, ETH, and SOL prices with 1-minute OHLCV bars and live latency percentiles | On-demand ingest session holding a Coinbase websocket, Kinesis with enhanced fan-out, exactly-once bar merges in DynamoDB |
+| **PortfolioPulse** | Watch live BTC, ETH, and SOL prices with 1-minute OHLCV bars and live latency percentiles | On-demand ingest session holding a Coinbase websocket, Kinesis with enhanced fan-out, exactly-once bar merges in DynamoDB, committed batches pushed to the browser over an API Gateway WebSocket |
 
 ## System architecture
 
@@ -97,7 +97,7 @@ flowchart TB
     app -- "Go live" --> pulse
 ```
 
-The app also reads back from both compute modules: it aggregates chunk summaries from S3 when a simulation finishes, and the market tile polls the Pulse table.
+The app also reads back from both compute modules: it aggregates chunk summaries from S3 when a simulation finishes, and the market tile receives each committed Pulse batch over an API Gateway WebSocket, with polling of the Pulse table as the fallback.
 Simulations from the public site run on scale-to-zero Lambdas, while benchmark fleets run on AWS Batch through separate queues.
 
 Three ideas run through the whole system:
@@ -275,8 +275,9 @@ Results are reported per statistic because pairing does nothing for extreme quan
 
 ## PortfolioPulse: real-time market data
 
-PortfolioPulse streams live trades for BTC-USD, ETH-USD, and SOL-USD from Coinbase into 1-minute OHLCV bars and a dashboard tile that shows prices alongside the pipeline's own latency percentiles.
+PortfolioPulse streams live trades for BTC-USD, ETH-USD, and SOL-USD from Coinbase into 1-minute OHLCV bars and a dashboard tile that shows prices alongside the pipeline's own latency percentiles and the latency to the viewer's screen.
 The one component a streaming pipeline normally cannot scale to zero is the process holding the websocket, so it runs as an on-demand Lambda session instead of a server.
+The browser side follows the same rule: the consumer pushes each committed batch over an API Gateway WebSocket, which bills per message and costs nothing while nobody watches.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
@@ -295,8 +296,10 @@ flowchart TB
         direction LR
         consumer["pulse-consumer Lambda<br/>bars + shard checkpoint<br/>in one transaction"]
         table[("DynamoDB pulse table<br/>quotes, 1-min bars,<br/>session state")]
-        tile["Dashboard tile<br/>polls every 1.5 s"]
-        consumer --> table --> tile
+        tile["Dashboard tile<br/>pushed over API Gateway<br/>WebSocket"]
+        consumer --> table
+        consumer -- "each batch,<br/>after commit" --> tile
+        table -. "snapshot on connect,<br/>polls as fallback" .-> tile
     end
 
     produce -- "enhanced fan-out<br/>HTTP/2 push" --> consume
@@ -308,18 +311,23 @@ Sessions start when a viewer presses "Go live" and end when nobody is watching:
 sequenceDiagram
     participant V as Viewer
     participant API as Next.js API
+    participant W as WebSocket API
     participant T as DynamoDB
     participant I as Ingest Lambda
 
     V->>API: Go live
     API->>T: Record viewer
+    V->>API: Token (60 s)
+    V->>W: Connect with token
     opt No session running
         API->>I: Async invoke
         I->>T: Acquire lease
         I->>I: Start stream, connect
+        I-->>V: Starting, then live (pushed)
     end
     loop While watching
-        V->>API: Poll (keepalive)
+        V->>W: Ping every 20 s (keepalive)
+        W->>T: Record viewer
     end
     V->>API: Stop
     alt No other active viewer
@@ -330,14 +338,15 @@ sequenceDiagram
     end
 ```
 
-"Go live" is `POST /api/pulse/session`, Stop is `DELETE` on the same route, and the tile's `GET /api/pulse` polls double as the viewer keepalive.
-The ingest checks for a stop request every 2 seconds, and the lease is a DynamoDB conditional write, so concurrent "Go live" clicks still start only one session.
+"Go live" is `POST /api/pulse/session` and Stop is `DELETE` on the same route.
+While this viewer watches a live session, the tile fetches a 60-second token from `GET /api/pulse/ws-token`, holds a WebSocket open, and its pings every 20 seconds are the viewer keepalive; when push is off or unavailable, the tile's `GET /api/pulse` polls every 1.5 seconds play that role.
+The ingest checks for a stop request every 2 seconds and pushes every session transition, and the lease is a DynamoDB conditional write, so concurrent "Go live" clicks still start only one session.
 
 ### Design decisions
 
 - **Sessions, not servers.**
   Any number of viewers pressing "Go live" resolve to exactly one ingest through a DynamoDB lease, and a crashed session's lease expires on its own.
-  A session also exits when viewers stop polling or after 15 minutes, and the daily janitor deletes the stream, its fan-out consumer, and the event source mapping, all of which bill hourly whether or not data flows.
+  A session also exits when no viewer has polled or pinged for two minutes, or after 15 minutes, and the daily janitor deletes the stream, its fan-out consumer, and the event source mapping, all of which bill hourly whether or not data flows.
 - **Bars merge in any order.**
   Open and close are chosen by exchange timestamp rather than arrival order, high and low by max and min, and volume by addition.
   OHLCV bars form a commutative monoid, the same mergeable-statistics discipline as WealthSim's histograms, so replays and reordering cannot scramble a price.
@@ -348,14 +357,25 @@ The ingest checks for a stop request every 2 seconds, and the lease is a DynamoD
   A standard Kinesis mapping polls each shard about once per second, which set the floor under the original ~700 ms p50.
   The consumer now reads through an enhanced fan-out consumer that pushes records over HTTP/2 as they land, cutting live p50 from 694 ms to 167 ms.
   The price is ~$0.16 instead of ~$0.11 per live hour: the consumer-hour charge plus ~2.8 smaller consumer invocations per second instead of one.
+- **Push to the screen after the commit, joined by version.**
+  With the pipeline at 167 ms, the tile's 1.5 s poll had become the largest delay a viewer saw, so the consumer now pushes each batch to open WebSockets right after its DynamoDB transaction commits.
+  Nothing uncommitted is ever shown, and a push can never fail a batch, so exactly-once application is untouched.
+  Each tick carries absolute committed state (full bars, not deltas), and the tile keeps whichever copy is newer: the bar with the higher trade count, the quote with the later exchange timestamp.
+  That join is idempotent and order-insensitive, so duplicated, reordered, or missed ticks and the overlap with the connect-time snapshot are all harmless, which property tests check over random delivery orders.
+  API Gateway WebSocket was chosen over server-sent events from Vercel, which would hold a function open per viewer and still poll DynamoDB server-side, and over AppSync, a second auth model for one tile.
+- **Measured on the screen, not just in the pipeline.**
+  Every tick carries each trade's ingest timestamp, and the tile estimates its clock offset to AWS from ping round trips (keeping the tightest sample, accurate to half its round trip), so it can show ingest-to-screen p50 and p99 for the trades it actually painted.
+- **Polling stays as the fallback.**
+  Three failed connects in a row (with 1, 2, and 4 s backoff) switch the tile to polling for the rest of the page's life; push failures never reach the DLQ by design, so the broadcasters emit a CloudWatch metric that alarms instead.
 - **Record packing.**
   A shard accepts 1,000 records/s but 1 MB/s, so packing many trades into each record raises the per-shard ceiling from ~1,386 to ~10,000 events/s.
 - **Stop that respects other viewers.**
-  Stop means "I am done watching"; the shared session ends only when nobody else is actively polling, so one viewer can never cut off another.
+  Stop means "I am done watching"; the shared session ends only when nobody else is actively watching (polling or pinging), so one viewer can never cut off another.
 
 ### Measurements
 
 Measured on the live AWS plane; raw runs are in [`bench-results/pulse.jsonl`](bench-results/pulse.jsonl) and [`bench-results/pulse-live.jsonl`](bench-results/pulse-live.jsonl).
+The push measurements are pending until live push is enabled on the site; nothing below is extrapolated from the local stack.
 
 | What | Result |
 |---|---|
@@ -366,9 +386,12 @@ Measured on the live AWS plane; raw runs are in [`bench-results/pulse.jsonl`](be
 | 100K-event backlog after an outage | drained in 1.5 s (~67K events/s) |
 | "Go live" to first data | 0.6 s warm; ~90 s cold, when the stream, consumer, and mapping are created |
 | Stop to ingest exit | 1.2 s |
+| Exactly-once check, 5 minutes of synthetic trades at the live batch cadence | 6,001 of 6,001 accepted trades counted in the bars, before and after the consumer's reads became strongly consistent |
+| Ingest to screen, pushed over the WebSocket vs the 1.5 s poll (paired, same trades) | Pending: runs on the live site after the push rollout ([`scripts/bench-pulse-glass.ts`](scripts/bench-pulse-glass.ts), [`bench-results/pulse-glass.jsonl`](bench-results/pulse-glass.jsonl)) |
 | Cost | ~$0.001 per million events; ~$0.16 per live hour; $0 once the janitor tears down |
 
 Latency is measured from ingest to DynamoDB write, the segment this system controls; the exchange-to-ingest leg includes Coinbase's own pipeline and clock skew, so it is reported separately.
+Ingest to screen extends the same per-trade basis to the viewer: it adds the push (or the poll) and the internet path, and it is measured against the ingest Lambda's clock through a ping-based offset estimate.
 
 ## Core app: auth and bank sync
 
@@ -394,6 +417,7 @@ Latency is measured from ingest to DynamoDB write, the segment this system contr
 | Simulation and streaming compute while idle | $0 (the idle stream bills ~$0.03/hour until the daily janitor deletes it) |
 | One 100M-path simulation (64 Go workers) | ~$0.035 all-in |
 | One live hour of PortfolioPulse | ~$0.16 |
+| Live push per viewer-hour | Pending measurement; ~10K messages at API Gateway's $1.00 per million suggests about $0.01, and $0 while nobody is connected |
 | Hosted deployment, measured monthly total | $8.86 (September 2026), $11.35 (October 2026) |
 
 The monthly floor is mostly Aurora, which pauses at 0 ACU but still wakes about every two hours for its own maintenance and bills each wake for the full five-minute auto-pause window, plus the public IPv4 address the database endpoint needs.
@@ -408,7 +432,7 @@ A Route 53 hosted zone adds about $0.50, and a $15 budget alarm guards the accou
 | Data | PostgreSQL 16 via Prisma 7 (driver adapter) on Aurora Serverless v2; DynamoDB for coordination and streaming state |
 | Bank data | Plaid Link and `transactions/sync` (Sandbox) |
 | Simulation | Node.js 22 and Go 1.26 workers on SQS, S3, Lambda, and AWS Batch on Fargate |
-| Streaming | Coinbase websocket, Kinesis Data Streams with enhanced fan-out, Lambda, EventBridge |
+| Streaming | Coinbase websocket, Kinesis Data Streams with enhanced fan-out, Lambda, API Gateway WebSocket, EventBridge |
 | Infrastructure | Terraform with a versioned S3 backend and native state locking; ECR; CloudWatch alarms to SNS email |
 | Local stack | Docker Compose with Postgres, ElasticMQ, MinIO, kinesis-mock, and dynamodb-local |
 | CI | GitHub Actions: lint, type check, production build, dependency audit, Go tests, Terraform validation |
@@ -421,12 +445,12 @@ src/
   components/          Dashboard, simulation, and Pulse UI
   lib/
     wealthsim/         Kernel, RNG, histograms, chunking, queue and storage clients, aggregation, guards
-    pulse/             Bar merging, session lease, stream and table access
+    pulse/             Bar merging, session lease, stream and table access, live push and the tile's join
     plaid/             Plaid client, account and transaction sync
     app-state.ts       DynamoDB counters and leases behind rate limits, budgets, and sync locks
   workers/
     wealthsim/         Node.js queue worker and Lambda handler
-    pulse/             Ingest, consumer, and janitor Lambdas
+    pulse/             Ingest, consumer, janitor, and WebSocket Lambdas
 go-worker/             Go engine: RNG, kernel, queue worker, Lambda handler, benchmark
 infra/                 Terraform for every AWS resource
 prisma/                Database schema and migrations
@@ -457,6 +481,7 @@ Postgres is published on host port 5434 rather than 5432 to avoid clashing with 
 The app connects as `wealthos_app`, which can read and write rows but cannot change the schema; migrations connect as the owner through `MIGRATION_DATABASE_URL`, and `pnpm db:app-role` ends by proving both.
 `docker compose up` can also build and run the app itself, but on Docker for Windows file changes do not reach the bind mount, so `pnpm dev` on the host is the primary dev loop.
 Locally, PortfolioPulse runs by hand with `scripts/pulse-ingest-local.ts` and `scripts/pulse-consumer-local.ts`, which can use a synthetic source instead of the live Coinbase feed.
+Live push is optional locally: `scripts/pulse-ws-local.ts` stands in for the API Gateway WebSocket (see `.env.example`), and without it the tile simply polls.
 
 Then, in the browser:
 
@@ -474,7 +499,7 @@ Scripts run with `pnpm exec tsx scripts/<name>.ts`.
 
 | Command or script | What it proves |
 |---|---|
-| `pnpm test` | Vitest suite (run locally): kernel determinism, GBM closed forms, histogram accuracy, merge exactness, variance reduction, bar merging |
+| `pnpm test` | Vitest suite (run locally): kernel determinism, GBM closed forms, histogram accuracy, merge exactness, variance reduction, bar merging, the tile's version join and clock offset under random delivery orders |
 | `go test ./...` in `go-worker/` | Go RNG streams are bit-exact against vectors generated from the Node.js kernel; golden summaries and closed forms |
 | `pnpm bench`, `go run ./cmd/bench` | Local single-machine kernel throughput for each engine |
 | `parity-test.ts` | Same seed through the full pipeline on both engines: Go reruns are byte-identical, cross-engine divergence stays within tolerance |
@@ -482,13 +507,14 @@ Scripts run with `pnpm exec tsx scripts/<name>.ts`.
 | `chaos-test-aws.ts` | The same proof with real Fargate task termination |
 | `variance-test.ts` | Antithetic vs independent sampling, per estimator |
 | `bench-aws.ts` | Fargate scaling curve (`ENGINE`, `WORKERS`, `PATHS_LIST`, `REPEATS`) |
-| `bench-pulse.ts` | Pulse throughput, latency, and backlog-drain benchmarks against the live stream |
+| `bench-pulse.ts` | Pulse throughput, latency, backlog-drain, and exactly-once (`MODE=conservation`) benchmarks against the live stream |
+| `bench-pulse-glass.ts` | Ingest-to-screen latency on the live site, push versus polling over the same trades, with a ping-based clock offset to AWS |
 
 After changing the kernel, regenerate the cross-engine vectors with `gen-parity-vectors.ts`.
 
 ## Deploying to AWS
 
-Terraform in [`infra/`](infra) provisions the whole AWS side: public subnets with no NAT gateway, per-engine SQS queues with dead-letter queues, the S3 results bucket with a 30-day lifecycle, ECR repositories, the Batch compute environment and job definitions, the demo and Pulse Lambdas, DynamoDB tables, Aurora, least-privilege IAM, CloudWatch alarms that email on any dead-letter message, and a monthly budget alarm.
+Terraform in [`infra/`](infra) provisions the whole AWS side: public subnets with no NAT gateway, per-engine SQS queues with dead-letter queues, the S3 results bucket with a 30-day lifecycle, ECR repositories, the Batch compute environment and job definitions, the demo and Pulse Lambdas, the Pulse WebSocket API, DynamoDB tables, Aurora, least-privilege IAM, CloudWatch alarms that email on any dead-letter message, and a monthly budget alarm.
 The Kinesis stream and its consumer are deliberately not in Terraform, because the ingest creates them on demand and the janitor deletes them.
 
 ```bash
@@ -500,10 +526,17 @@ The state backend in `infra/terraform.tf` points at this project's own bucket; c
 To run Batch benchmark fleets, build `docker/Dockerfile.worker` and `docker/Dockerfile.worker-go` for `linux/amd64`, push them to the ECR repositories from the Terraform outputs, and drive jobs with `scripts/run-aws-job.ts` or `scripts/bench-aws.ts`.
 The hosted app needs the same environment as `.env.example`, minus the `*_ENDPOINT` overrides, pointed at the Terraform outputs.
 
+Live push for PortfolioPulse ships dark and is switched on last:
+
+1. Before the first apply, store one random secret (`openssl rand -hex 32`) as the SecureString SSM parameter `/wealthos/pulse-ws-secret`, and the same value as the app's `PULSE_WS_SECRET`; it never enters Terraform state.
+2. `pnpm build:lambdas`, then plan and apply as above.
+   The consumer and ingest start pushing to whoever is connected, which is nobody yet.
+3. Set the app's `PULSE_WS_URL` to the `pulse_ws_url` output and redeploy; the tile switches from polling to push on its next page load.
+
+Removing `PULSE_WS_URL` and redeploying turns push off again, and the tile is back on polling within one page load.
+
 ## Roadmap
 
-- **Push Pulse updates to the browser.**
-  The pipeline is at 167 ms p50, but the tile still polls every 1.5 s; server-sent events or WebSockets would make glass-to-glass latency the headline number.
 - **Goal planning on WealthSim.**
   Answer "Will I reach $X by year Y?" with contributions and withdrawals over time, inflation-adjusted output, and sequence-of-returns risk.
 - **Faster large-job finalization.**

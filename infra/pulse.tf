@@ -5,7 +5,8 @@
 # them lazily on the first "Go live" of the day and the janitor deletes
 # them after idle hours (SDK lifecycle, IAM'd below). Terraform owns
 # everything durable-and-free: the table, the three functions, their
-# roles, the DLQ, the alarm, and the janitor schedule.
+# roles, the DLQ, the alarm, and the janitor schedule. Live push to the
+# browser (the WebSocket API and its two functions) is in pulse-ws.tf.
 #
 # Artifacts come from `pnpm build:lambdas` (dist/lambda/pulse-*.zip).
 
@@ -289,6 +290,12 @@ resource "aws_lambda_function" "pulse" {
       } : {},
       each.key == "janitor" ? {
         PULSE_CONSUMER_FUNCTION = "pulse-consumer"
+      } : {},
+      # The broadcasters post to WebSocket viewers through the management
+      # API (pulse-ws.tf); with no viewer connected this costs one Query
+      # per batch and nothing else.
+      contains(["consumer", "ingest"], each.key) ? {
+        PULSE_WS_MANAGEMENT_ENDPOINT = local.pulse_ws_management_endpoint
       } : {},
     )
   }
