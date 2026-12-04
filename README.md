@@ -402,7 +402,8 @@ The ping-based offset (-245 to -251 ms over the 5 minutes) agreed with `w32tm` a
   `src/proxy.ts` redirects signed-out dashboard requests, and every page and route re-checks the session server-side; registration and login are rate-limited per IP.
 - **Bank data.**
   Plaid Link in Sandbox mode, then cursor-based `transactions/sync` into Postgres.
-  Plaid access tokens are encrypted at rest with AES-256-GCM ([`src/lib/crypto.ts`](src/lib/crypto.ts)).
+  Each Plaid access token is sealed with envelope encryption: its own AWS KMS data key and AES-256-GCM, with the app allowed to use the key for nothing else ([`src/lib/plaid/token-vault.ts`](src/lib/plaid/token-vault.ts)).
+  The KMS encryption context and the cipher's associated data both name the bank item and its user, so a sealed token copied onto another row does not decrypt.
 - **Idempotent sync.**
   A DynamoDB conditional-write lease (token-guarded release, TTL takeover) serializes syncs per bank item, each sync page commits together with its cursor in one database transaction, and upserts key on Plaid's transaction id.
   A crash resumes from the last committed page, and in production a concurrent second sync was turned away by the lease while a re-sync changed 0 rows.
@@ -546,4 +547,4 @@ Removing `PULSE_WS_URL` and redeploying turns push off again, and the tile is ba
 - **Cost guardrails in CI.**
   Infracost on Terraform changes, and OIDC-based deploys instead of applying from a laptop.
 - **Real bank accounts.**
-  In order: KMS envelope encryption for Plaid tokens, Plaid production access, webhook-driven sync with signature verification, and a data deletion path.
+  In order: Plaid production access, webhook-driven sync with signature verification, and a data deletion path.
