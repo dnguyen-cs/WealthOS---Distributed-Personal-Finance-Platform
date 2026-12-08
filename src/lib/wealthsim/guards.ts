@@ -36,7 +36,7 @@ export async function checkRunGuards(userId: string, pathCount: number): Promise
     return {
       ok: false,
       status: 400,
-      error: `pathCount exceeds the maximum of ${maxPathsPerJob().toLocaleString('en-US')} for this deployment`,
+      error: `Simulations here are capped at ${maxPathsPerJob().toLocaleString('en-US')} paths; choose a smaller size.`,
     };
   }
 

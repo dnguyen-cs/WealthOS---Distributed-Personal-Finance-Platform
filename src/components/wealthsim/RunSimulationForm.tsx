@@ -2,15 +2,8 @@
 
 import { useState } from 'react';
 
+import { defaultPathCount, pathCountOptions } from '@/lib/wealthsim/path-options';
 import type { Engine, SimulationRequest } from '@/lib/wealthsim/types';
-
-const PATH_COUNT_OPTIONS = [
-  { value: 100_000, label: '100K paths' },
-  { value: 500_000, label: '500K paths' },
-  { value: 1_000_000, label: '1M paths' },
-  { value: 2_000_000, label: '2M paths' },
-  { value: 5_000_000, label: '5M paths' },
-];
 
 // Same kernel contract, two implementations; results are parity-tested
 // interchangeable, so this is a routing choice, not a math choice.
@@ -24,19 +17,28 @@ const inputClassName =
 
 interface Props {
   defaultInitialValue: number;
+  /** The deployment's per-job path cap; larger sizes are not offered. */
+  maxPathCount: number;
   disabled: boolean;
   onSubmit: (request: SimulationRequest) => void;
   /** Race mode: run the same request (same seed) on both engines at once. */
   onRace: (request: Omit<SimulationRequest, 'engine'>) => void;
 }
 
-export function RunSimulationForm({ defaultInitialValue, disabled, onSubmit, onRace }: Props) {
+export function RunSimulationForm({
+  defaultInitialValue,
+  maxPathCount,
+  disabled,
+  onSubmit,
+  onRace,
+}: Props) {
+  const sizeOptions = pathCountOptions(maxPathCount);
   const [initialValue, setInitialValue] = useState(String(defaultInitialValue));
   const [annualContribution, setAnnualContribution] = useState('12000');
   const [meanReturnPct, setMeanReturnPct] = useState('7');
   const [volatilityPct, setVolatilityPct] = useState('15');
   const [years, setYears] = useState('30');
-  const [pathCount, setPathCount] = useState(1_000_000);
+  const [pathCount, setPathCount] = useState(() => defaultPathCount(sizeOptions));
   const [engine, setEngine] = useState<Engine>('node');
 
   function baseRequest(): Omit<SimulationRequest, 'engine'> {
@@ -131,14 +133,16 @@ export function RunSimulationForm({ defaultInitialValue, disabled, onSubmit, onR
           onChange={(e) => setPathCount(Number(e.target.value))}
           className={inputClassName}
         >
-          {PATH_COUNT_OPTIONS.map((option) => (
+          {sizeOptions.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
         </select>
       </label>
-      <label className="flex flex-col gap-1 text-sm">
+      {/* Alone in its row on phones, so it takes the full width there:
+          half a 390 px screen clips "Node.js workers". */}
+      <label className="col-span-2 flex flex-col gap-1 text-sm sm:col-span-1">
         Compute engine
         <select
           value={engine}

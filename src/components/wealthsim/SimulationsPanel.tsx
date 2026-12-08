@@ -23,6 +23,8 @@ export interface RecentJob {
 
 interface Props {
   defaultInitialValue: number;
+  /** The deployment's per-job path cap (WEALTHSIM_MAX_PATHS). */
+  maxPathCount: number;
   recentJobs: RecentJob[];
 }
 
@@ -82,7 +84,7 @@ function RaceLane({
   );
 }
 
-export function SimulationsPanel({ defaultInitialValue, recentJobs }: Props) {
+export function SimulationsPanel({ defaultInitialValue, maxPathCount, recentJobs }: Props) {
   const router = useRouter();
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [raceIds, setRaceIds] = useState<RaceIds | null>(null);
@@ -114,13 +116,16 @@ export function SimulationsPanel({ defaultInitialValue, recentJobs }: Props) {
     return data.jobId as string;
   }
 
+  // The previous result stays on screen until the server accepts a new
+  // run, so a refused submit (rate limit, cap, budget) shows its error next
+  // to that result instead of wiping it.
   async function submit(request: SimulationRequest) {
     setError(null);
-    setActiveJobId(null);
-    setRaceIds(null);
     setSubmitting(true);
     try {
-      setActiveJobId(await submitOne(request));
+      const jobId = await submitOne(request);
+      setRaceIds(null);
+      setActiveJobId(jobId);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : 'Failed to start simulation.');
     } finally {
@@ -130,8 +135,6 @@ export function SimulationsPanel({ defaultInitialValue, recentJobs }: Props) {
 
   async function race(request: Omit<SimulationRequest, 'engine'>) {
     setError(null);
-    setActiveJobId(null);
-    setRaceIds(null);
     setSubmitting(true);
     // One seed, two engines: the whole point is that identical seeds must
     // produce matching results from two independent implementations.
@@ -139,6 +142,7 @@ export function SimulationsPanel({ defaultInitialValue, recentJobs }: Props) {
     try {
       const nodeJob = await submitOne({ ...request, seed, engine: 'node' });
       const goJob = await submitOne({ ...request, seed, engine: 'go' });
+      setActiveJobId(null);
       setRaceIds({ seed, node: nodeJob, go: goJob });
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : 'Failed to start race.');
@@ -190,6 +194,7 @@ export function SimulationsPanel({ defaultInitialValue, recentJobs }: Props) {
         <div className="mt-4">
           <RunSimulationForm
             defaultInitialValue={defaultInitialValue}
+            maxPathCount={maxPathCount}
             disabled={inFlight}
             onSubmit={submit}
             onRace={race}

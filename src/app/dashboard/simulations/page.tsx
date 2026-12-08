@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/db/prisma';
 import { computeNetWorth } from '@/lib/networth';
+import { maxPathsPerJob } from '@/lib/wealthsim/guards';
 import type { YearlyStat } from '@/lib/wealthsim/types';
 import { SimulationsPanel, type RecentJob } from '@/components/wealthsim/SimulationsPanel';
 import { GuestBanner } from '@/components/ui/GuestBanner';
@@ -66,6 +67,7 @@ export default async function SimulationsPage() {
 
       <SimulationsPanel
         defaultInitialValue={netWorth > 0 ? Math.round(netWorth) : 100_000}
+        maxPathCount={maxPathsPerJob()}
         recentJobs={recentJobs}
       />
     </div>

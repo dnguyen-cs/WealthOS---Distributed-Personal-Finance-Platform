@@ -25,9 +25,9 @@ export const HIGHLIGHTS: Highlight[] = [
     detail: '64 Go workers on AWS Batch, about $0.035 per job',
   },
   {
-    value: '167 ms',
-    label: 'p50 streaming latency',
-    detail: 'Live Coinbase trades, down from 694 ms after moving to Kinesis enhanced fan-out',
+    value: '228 ms',
+    label: 'p50 ingest to screen',
+    detail: 'Live Coinbase trades pushed over a WebSocket after each commit; 1,011 ms when the tile polled',
   },
   {
     value: '2.5e-15',
@@ -75,7 +75,7 @@ export const MODULES: Module[] = [
     name: 'PortfolioPulse',
     forUser: 'Watch live BTC, ETH, and SOL prices with 1-minute bars and latency percentiles.',
     underTheHood:
-      'An on-demand session holds a Coinbase websocket; Kinesis enhanced fan-out feeds exactly-once bar merges in DynamoDB.',
+      'An on-demand session holds a Coinbase websocket; Kinesis enhanced fan-out feeds exactly-once bar merges in DynamoDB, and each commit is pushed to the browser over a WebSocket.',
   },
 ];
 
@@ -103,6 +103,7 @@ export const FLOWS: Flow[] = [
       'Kinesis, enhanced fan-out',
       'Consumer Lambda',
       'DynamoDB bars',
+      'WebSocket push',
       'Dashboard tile',
     ],
   },

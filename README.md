@@ -45,7 +45,7 @@ The first request after a quiet period takes about 14 seconds while the database
 | **Bit-exact RNG across two languages** | Node.js and Go kernels produce identical random streams; full-pipeline results agree to within 2.5e-15 relative |
 | **Idempotency proven under failure** | Killing a worker mid-job still yields byte-identical results, on local emulators and on real Fargate, for both engines |
 | **~29x variance reduction** | Antithetic variates cut median-estimator variance ~29x, so the same confidence interval needs ~97% fewer paths |
-| **167 ms p50 streaming latency** | Live Coinbase trades from ingest to DynamoDB write, down from 694 ms after moving from shard polling to Kinesis enhanced fan-out |
+| **228 ms p50 from ingest to screen** | Live Coinbase trades pushed to the browser over an API Gateway WebSocket after each commit, against 1,011 ms when the tile polled; the pipeline alone is 167 ms, down from 694 ms after moving from shard polling to Kinesis enhanced fan-out |
 | **$0 idle compute** | Simulation workers scale to zero, streaming sessions end when nobody is watching, and a daily janitor deletes the idle Kinesis stream |
 
 ## What it does
